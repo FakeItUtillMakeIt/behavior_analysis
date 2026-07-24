@@ -6,6 +6,8 @@ import os
 import json
 import queue
 import threading
+import requests
+from urllib.parse import urlparse
 from logger import outter_logger, inner_logger
 
 
@@ -18,6 +20,20 @@ YOLO_MODEL_PATH = config.get('yolo_model', './models/yolo/sevnce_cls13_1280_2026
 # 管理活跃的流式检测任务
 _active_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float}
 _active_streams_lock = threading.Lock()
+
+
+def _push_to_callback(url, data):
+    """向回调URL推送告警数据"""
+    try:
+        resp = requests.post(url, json=data, timeout=5)
+        if resp.status_code != 200:
+            inner_logger.warning(f"回调推送失败: url={url}, status={resp.status_code}, body={resp.text[:200]}")
+        else:
+            inner_logger.info(f"回调推送成功: url={url}")
+    except requests.RequestException as e:
+        inner_logger.error(f"回调推送异常: url={url}, error={e}")
+    except Exception as e:
+        inner_logger.error(f"回调推送未知异常: {e}")
 
 
 @app.route('/AI/behavior_analysis/v1/detect', methods=['POST'])
@@ -179,6 +195,18 @@ def handle_detect_stream():
         # 检测区域参数
         detect_areas = data.get("detect_areas", [])
         
+        callback_url = data.get("callback_url", "")
+        if callback_url:
+            parsed = urlparse(callback_url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                return jsonify({
+                    "cost": 0,
+                    "statusCode": 1,
+                    "statusMsg": "callback_url 格式无效，须为 http:// 或 https:// 开头",
+                    "result": {}
+                }), 400
+            outter_logger.info(f"回调URL已设置: {callback_url}")
+
         # 分离场景ID
         yolo_ids = [sid for sid in scenario_ids if sid in YOLO_SCENARIO_IDS]
         videomae_ids = [sid for sid in scenario_ids if sid in VIDEOMAE_SCENARIO_IDS]
@@ -198,6 +226,22 @@ def handle_detect_stream():
         def alert_callback(frame_info):
             """告警回调函数"""
             alert_queue.put(frame_info)
+
+            if callback_url and frame_info.get('has_alarm', False):
+                alarm_data = {
+                    "type": frame_info.get('type', 'alarm'),
+                    "video": video,
+                    "frame": frame_info.get('frame', 0),
+                    "timestamp": time.time()
+                }
+                if 'behavior' in frame_info:
+                    alarm_data["behavior"] = frame_info['behavior']
+                if 'scenarios' in frame_info:
+                    alarm_data["scenarios"] = frame_info['scenarios']
+                if 'detection_count' in frame_info:
+                    alarm_data["detection_count"] = frame_info['detection_count']
+
+                threading.Thread(target=_push_to_callback, args=(callback_url, alarm_data), daemon=True).start()
 
         def generate():
             """SSE 生成器"""
