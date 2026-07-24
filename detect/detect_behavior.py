@@ -267,7 +267,7 @@ def download_videos(url):
         return None
 
 
-def detect_videomae_stream(video_path, threshold=0.7, callback=None):
+def detect_videomae_stream(video_path, threshold=0.7, callback=None, stop_event=None):
     """
     VideoMAE 流式检测 - 持续从RTSP流读取帧并预测行为
     
@@ -317,6 +317,9 @@ def detect_videomae_stream(video_path, threshold=0.7, callback=None):
     }
     
     while cap.isOpened():
+        if stop_event is not None and stop_event.is_set():
+            inner_logger.info("VideoMAE 流式检测收到停止信号，退出")
+            break
         ret, frame = cap.read()
         if not ret:
             if is_rtsp_url(video_path):
@@ -463,7 +466,7 @@ def is_rtsp_url(url):
     return url.lower().startswith('rtsp://')
 
 
-def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback=None, detect_areas=None):
+def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None):
     """
     YOLO 场景检测 - 流式处理，不退出，实时输出告警
     
@@ -517,6 +520,9 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     inner_logger.info(f"开始 YOLO 流式检测: is_rtsp={is_rtsp}, frames={video_frame_count}")
     
     while cap.isOpened():
+        if stop_event is not None and stop_event.is_set():
+            inner_logger.info("YOLO 流式检测收到停止信号，退出")
+            break
         ret, frame = cap.read()
         if not ret:
             if is_rtsp:
@@ -888,7 +894,8 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                     callback(frame_info)
             
             yolo_result = detect_video_yolo_stream(
-                video_path, yolo_model_path, yolo_scenario_ids, callback=yolo_callback, detect_areas=detect_areas
+                video_path, yolo_model_path, yolo_scenario_ids, callback=yolo_callback, detect_areas=detect_areas,
+                stop_event=stop_event
             )
             if yolo_result:
                 with result_lock:
@@ -928,7 +935,7 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
             
             if is_rtsp_url(video_path):
                 # RTSP流：持续流式检测
-                videomae_result = detect_videomae_stream(video_path, threshold=threshold, callback=videomae_callback)
+                videomae_result = detect_videomae_stream(video_path, threshold=threshold, callback=videomae_callback, stop_event=stop_event)
                 if videomae_result:
                     with result_lock:
                         result['behavior'] = videomae_result.get('behavior')
