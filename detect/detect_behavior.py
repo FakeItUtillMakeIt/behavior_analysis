@@ -701,7 +701,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     }
 
 
-def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None):
+def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None):
     """
     并行流式检测 - 实时输出告警，融合YOLO和VideoMAE告警
     
@@ -810,8 +810,12 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
         """告警监控线程 - 每5秒检查一次，融合保存告警"""
         nonlocal alarm_state
         check_interval = 5.0  # 检查间隔（秒）
-        
+
         while True:
+            if stop_event is not None and stop_event.is_set():
+                inner_logger.info("告警监控线程收到停止信号，退出")
+                break
+
             time.sleep(check_interval)
             
             with state_lock:
@@ -988,7 +992,14 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
     
     # 等待所有线程完成
     for t in threads:
-        t.join()
-    
+        if stop_event is not None:
+            while t.is_alive():
+                t.join(timeout=1)
+                if stop_event.is_set():
+                    inner_logger.info(f"收到停止信号，不再等待线程: {t.name}")
+                    break
+        else:
+            t.join()
+
     inner_logger.info(f"并行流式检测完成: has_alarm={result['has_alarm']}")
     return result
