@@ -5,6 +5,7 @@ import time
 import os
 import json
 import queue
+import threading
 from logger import outter_logger, inner_logger
 
 
@@ -13,6 +14,10 @@ app = Flask(__name__)
 # 加载配置
 config = load_config()
 YOLO_MODEL_PATH = config.get('yolo_model', './models/yolo/sevnce_cls13_1280_20260604.pt')
+
+# 管理活跃的流式检测任务
+_active_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float}
+_active_streams_lock = threading.Lock()
 
 
 @app.route('/AI/behavior_analysis/v1/detect', methods=['POST'])
@@ -180,68 +185,75 @@ def handle_detect_stream():
         
         # 使用队列进行线程间通信
         alert_queue = queue.Queue()
-        
+        stop_event = threading.Event()
+
+        # 注册到活跃任务管理
+        with _active_streams_lock:
+            _active_streams[video] = {
+                "stop_event": stop_event,
+                "start_time": time.time()
+            }
+            outter_logger.info(f"流式检测任务已注册: {video}, 当前活跃任务数: {len(_active_streams)}")
+
         def alert_callback(frame_info):
             """告警回调函数"""
             alert_queue.put(frame_info)
-        
+
         def generate():
             """SSE 生成器"""
-            # 启动检测线程
-            import threading
-            
-            def detect_worker():
-                detect_video_combined_stream(
-                    video, YOLO_MODEL_PATH, yolo_ids, videomae_ids, 
-                    callback=alert_callback, detect_areas=detect_areas
-                )
-                # 检测完成后发送结束信号
-                alert_queue.put(None)
-            
-            detect_thread = threading.Thread(target=detect_worker, daemon=True)
-            detect_thread.start()
-            
-            # 实时推送告警
-            while True:
-                try:
-                    data = alert_queue.get(timeout=1)
-                    if data is None:
-                        # 检测完成
-                        #yield f"data: {json.dumps({'type': 'complete'})}\n\n"
+            try:
+                def detect_worker():
+                    detect_video_combined_stream(
+                        video, YOLO_MODEL_PATH, yolo_ids, videomae_ids, 
+                        callback=alert_callback, detect_areas=detect_areas,
+                        stop_event=stop_event
+                    )
+                    alert_queue.put(None)
+
+                detect_thread = threading.Thread(target=detect_worker, daemon=True)
+                detect_thread.start()
+
+                while True:
+                    if stop_event.is_set():
+                        outter_logger.info(f"流式检测被手动停止: {video}")
+                        yield f"data: {json.dumps({'type': 'stopped', 'message': '检测已被手动停止'})}\n\n"
                         break
-                    
-                    # 只推送有告警的数据
-                    if isinstance(data, dict):
-                        # VideoMAE告警（流式检测）
-                        if data.get('type') == 'videomae_alarm':
-                            event_data = {
-                                'type': 'videomae_alarm',
-                                'behavior': data.get('behavior', {}),
-                                'frame': data.get('frame', 0),
-                                'timestamp': data.get('timestamp', time.time())
-                            }
-                            yield f"data: {json.dumps(event_data)}\n\n"
-                        
-                        # YOLO告警（已包含图片）
-                        elif data.get('has_alarm', False):
-                            event_data = {
-                                'type': 'yolo_alarm',
-                                'frame': data.get('frame', 0),
-                                'scenarios': data.get('scenarios', {}),
-                                'detection_count': data.get('detection_count', 0),
-                                'timestamp': data.get('timestamp', time.time()),
-                                'image_base64': data.get('image_base64', '')
-                            }
-                            yield f"data: {json.dumps(event_data)}\n\n"
-                    
-                except queue.Empty:
-                    # 超时，发送心跳
-                    #yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
-                    pass
-                except Exception as e:
-                    inner_logger.error(f"SSE推送异常: {e}")
-                    break
-        pass
+
+                    try:
+                        data = alert_queue.get(timeout=1)
+                        if data is None:
+                            break
+
+                        if isinstance(data, dict):
+                            if data.get('type') == 'videomae_alarm':
+                                event_data = {
+                                    'type': 'videomae_alarm',
+                                    'behavior': data.get('behavior', {}),
+                                    'frame': data.get('frame', 0),
+                                    'timestamp': data.get('timestamp', time.time())
+                                }
+                                yield f"data: {json.dumps(event_data)}\n\n"
+
+                            elif data.get('has_alarm', False):
+                                event_data = {
+                                    'type': 'yolo_alarm',
+                                    'frame': data.get('frame', 0),
+                                    'scenarios': data.get('scenarios', {}),
+                                    'detection_count': data.get('detection_count', 0),
+                                    'timestamp': data.get('timestamp', time.time()),
+                                    'image_base64': data.get('image_base64', '')
+                                }
+                                yield f"data: {json.dumps(event_data)}\n\n"
+
+                    except queue.Empty:
+                        pass
+                    except Exception as e:
+                        inner_logger.error(f"SSE推送异常: {e}")
+                        break
+            finally:
+                with _active_streams_lock:
+                    _active_streams.pop(video, None)
+                    outter_logger.info(f"流式检测任务已清理: {video}, 剩余活跃任务数: {len(_active_streams)}")
         return Response(
             generate(),
             mimetype='text/event-stream',
@@ -260,6 +272,70 @@ def handle_detect_stream():
             "cost": 0,
             "statusCode": 1,
             "statusMsg": f"请求数据异常: {str(e)}",
+            "result": {}
+        }), 500
+
+
+@app.route('/AI/behavior_analysis/v1/stop', methods=['POST'])
+def handle_stop():
+    """
+    停止正在进行的流式检测任务
+    
+    请求格式:
+    {
+        "video": "rtsp://..."  // 要停止的视频流地址
+    }
+    
+    响应:
+    {
+        "statusCode": 0,
+        "statusMsg": "success",
+        "result": {"stopped": true}
+    }
+    """
+    try:
+        if not request.is_json:
+            return jsonify({
+                "statusCode": 1,
+                "statusMsg": "输入必须是json格式",
+                "result": {}
+            }), 400
+
+        data = request.get_json()
+        video = data.get("video")
+
+        if not video:
+            return jsonify({
+                "statusCode": 1,
+                "statusMsg": "请提供 video 参数",
+                "result": {}
+            }), 400
+
+        with _active_streams_lock:
+            task = _active_streams.get(video)
+            if task is None:
+                return jsonify({
+                    "statusCode": 1,
+                    "statusMsg": f"未找到活跃的流式检测任务: {video}",
+                    "result": {}
+                }), 404
+
+            task["stop_event"].set()
+            outter_logger.info(f"流式检测停止请求已发送: {video}")
+
+        return jsonify({
+            "statusCode": 0,
+            "statusMsg": "success",
+            "result": {"stopped": True}
+        }), 200
+
+    except Exception as e:
+        import traceback
+        error_msg = f"{str(e)}\n{traceback.format_exc()}"
+        outter_logger.error(error_msg)
+        return jsonify({
+            "statusCode": 1,
+            "statusMsg": f"停止请求处理异常: {str(e)}",
             "result": {}
         }), 500
 
