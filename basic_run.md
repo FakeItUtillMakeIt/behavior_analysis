@@ -1,1 +1,1 @@
-docker run -it --name behavior_analysis_v2.3 -v /etc/localtime:/etc/localtime:ro  --restart always -p 10233:10233 behavior_analysis:2.3 /bin/bash /root/start.sh
+docker run -d --name behavior_analysis_v2.3 -v /etc/localtime:/etc/localtime:ro  --restart always -p 10233:10233 behavior_analysis:2.3 /bin/bash /root/start.sh
