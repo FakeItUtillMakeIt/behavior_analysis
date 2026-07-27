@@ -482,6 +482,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     """
     from scenarios import run_scenario_checks, get_alarm_summary, check_det_in_area
     from boxmot.trackers.tracker_zoo import create_tracker
+    from boxmot.trackers import OcSort
     
     config = load_config()
     tracker_config = config.get('tracker', {})
@@ -489,7 +490,8 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     yolo_model = YOLO(yolo_model_path)
     
     # 初始化跟踪器
-    tracker = create_tracker('ocsort', evolve_param_dict=tracker_config)
+    #tracker = create_tracker('ocsort', evolve_param_dict=tracker_config)
+    tracker = OcSort(det_thresh=0.3, max_age=30, min_hits=2)
     
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
