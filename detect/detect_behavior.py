@@ -709,7 +709,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     }
 
 
-def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None):
+def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None, alarm_callback=None):
     """
     并行流式检测 - 实时输出告警，融合YOLO和VideoMAE告警
     
@@ -757,6 +757,7 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
     
     def save_alarm_image(frame_obj, scenarios, behavior, frame_num, detections=None, alarm_counts=None):
         """保存告警图片并记录日志"""
+        img_base64 = None
         try:
             timestamp_str = time.strftime('%Y%m%d_%H%M%S')
             
@@ -800,6 +801,8 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                     scenario_ids=all_scenario_ids
                 )
                 cv2.imwrite(img_path, frame_obj)
+                _, buffer = cv2.imencode('.jpg', frame_obj)
+                img_base64 = base64.b64encode(buffer).decode('utf-8')
                 inner_logger.info(f"告警图片已保存: {img_path}, frame_obj shape={frame_obj.shape if hasattr(frame_obj, 'shape') else 'N/A'}")
             else:
                 inner_logger.warning(f"告警图片保存失败: frame_obj is None")
@@ -808,11 +811,11 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
             log_msg = f"[告警] 帧={frame_num}, 场景={scenarios}, 行为={behavior.get('class') if behavior else 'None'}, 图片={img_path}"
             inner_logger.warning(log_msg)
             
-            return img_path, True
+            return img_path, True, img_base64
             
         except Exception as e:
             inner_logger.error(f"保存告警图片失败: {e}")
-            return None, False
+            return None, False, None
     
     def alarm_monitor():
         """告警监控线程 - 每5秒检查一次，融合保存告警"""
@@ -849,7 +852,17 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                     inner_logger.info(f"监控线程: 告警检测 - has_yolo={has_yolo_alarm}, has_videomae={has_videomae_alarm}, frame_obj={frame_obj is not None}")
                     
                     # 保存告警图片
-                    save_alarm_image(frame_obj, scenarios, behavior, frame_num, detections, alarm_counts)
+                    img_path, saved, img_base64 = save_alarm_image(frame_obj, scenarios, behavior, frame_num, detections, alarm_counts)
+                    
+                    if saved and alarm_callback and img_base64:
+                        alarm_callback({
+                            'type': 'fused_alarm',
+                            'scenarios': scenarios,
+                            'behavior': behavior,
+                            'frame': frame_num,
+                            'alarm_img': img_base64,
+                            'timestamp': time.time()
+                        })
                     
                     # 更新保存时间
                     alarm_state['last_save_time'] = current_time

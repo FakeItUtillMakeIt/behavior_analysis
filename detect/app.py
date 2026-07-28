@@ -230,12 +230,25 @@ def handle_detect_stream():
 
                 threading.Thread(target=_push_to_callback, args=(callback_url, alarm_data), daemon=True).start()
 
+        def alarm_fused_callback(alarm_data):
+            if callback_url and alarm_data.get('alarm_img'):
+                threading.Thread(target=_push_to_callback, args=(callback_url, alarm_data), daemon=True).start()
+
+        def heartbeat_worker():
+            while not stop_event.is_set():
+                time.sleep(30)
+                if callback_url and not stop_event.is_set():
+                    heartbeat_data = {"message": "请求成功", "statusCode": 1}
+                    threading.Thread(target=_push_to_callback, args=(callback_url, heartbeat_data), daemon=True).start()
+
         def detect_worker():
             try:
+                if callback_url:
+                    threading.Thread(target=heartbeat_worker, daemon=True).start()
                 detect_video_combined_stream(
                     video, YOLO_MODEL_PATH, yolo_ids, videomae_ids,
                     callback=alert_callback, detect_areas=detect_areas,
-                    stop_event=stop_event
+                    stop_event=stop_event, alarm_callback=alarm_fused_callback
                 )
                 outter_logger.info(f"流式检测任务已完成: {video}")
             finally:
