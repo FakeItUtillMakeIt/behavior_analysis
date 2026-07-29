@@ -131,7 +131,7 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
     alarm_cooldown = 5.0
     last_annotated_img = None
 
-    alert_img_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'chlor_alert_images')
+    alert_img_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'alert_images')
     os.makedirs(alert_img_dir, exist_ok=True)
 
     inner_logger.info(f"开始氯碱场景流式检测: is_rtsp={is_rtsp}, frames={video_frame_count}, scenarios={scenario_ids}")
