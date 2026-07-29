@@ -21,12 +21,43 @@ BEHAVIOR_YOLO_MODEL_PATH = behavior_config.get('yolo_model', './models/yolo/sevn
 CHLOR_YOLO_MODEL_PATH= chlor_config.get('chlor_model','./models/yolo/chlor_cls4_20260317.pt')
 
 # 管理活跃的流式检测任务
-_active_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float}
+_active_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float, "callback_url": str}
 _active_streams_lock = threading.Lock()
 
 # 管理活跃的氯碱流式检测任务
-_active_chlor_streams = {}
+_active_chlor_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float, "callback_url": str}
 _active_chlor_streams_lock = threading.Lock()
+
+
+def _heartbeat_worker():
+    """全局心跳线程 - 每30秒向所有活跃任务的callback_url发送心跳"""
+    while True:
+        time.sleep(30)
+        now = time.time()
+        with _active_streams_lock:
+            streams = list(_active_streams.items())
+        with _active_chlor_streams_lock:
+            chlor_streams = list(_active_chlor_streams.items())
+
+        for video, task in streams:
+            if task.get("callback_url") and not task["stop_event"].is_set():
+                threading.Thread(
+                    target=_push_to_callback,
+                    args=(task["callback_url"], {"message": "请求成功", "statusCode": 1}),
+                    daemon=True
+                ).start()
+
+        for video, task in chlor_streams:
+            if task.get("callback_url") and not task["stop_event"].is_set():
+                threading.Thread(
+                    target=_push_to_callback,
+                    args=(task["callback_url"], {"message": "请求成功", "statusCode": 1}),
+                    daemon=True
+                ).start()
+
+
+# 启动全局心跳
+threading.Thread(target=_heartbeat_worker, daemon=True).start()
 
 
 def _push_to_callback(url, data):
@@ -218,7 +249,8 @@ def handle_detect_stream():
         with _active_streams_lock:
             _active_streams[video] = {
                 "stop_event": stop_event,
-                "start_time": time.time()
+                "start_time": time.time(),
+                "callback_url": callback_url
             }
             outter_logger.info(f"流式检测任务已注册: {video}, 当前活跃任务数: {len(_active_streams)}")
 
@@ -243,17 +275,8 @@ def handle_detect_stream():
             if callback_url and alarm_data.get('alarm_img'):
                 threading.Thread(target=_push_to_callback, args=(callback_url, alarm_data), daemon=True).start()
 
-        def heartbeat_worker():
-            while not stop_event.is_set():
-                time.sleep(30)
-                if callback_url and not stop_event.is_set():
-                    heartbeat_data = {"message": "请求成功", "statusCode": 1}
-                    threading.Thread(target=_push_to_callback, args=(callback_url, heartbeat_data), daemon=True).start()
-
         def detect_worker():
             try:
-                if callback_url:
-                    threading.Thread(target=heartbeat_worker, daemon=True).start()
                 detect_video_combined_stream(
                     video, BEHAVIOR_YOLO_MODEL_PATH, yolo_ids, videomae_ids,
                     callback=alert_callback, detect_areas=detect_areas,
@@ -424,7 +447,8 @@ def handle_chlor_detect_stream():
         with _active_chlor_streams_lock:
             _active_chlor_streams[video] = {
                 "stop_event": stop_event,
-                "start_time": time.time()
+                "start_time": time.time(),
+                "callback_url": callback_url
             }
             outter_logger.info(f"氯碱流式检测任务已注册: {video}, 当前活跃任务数: {len(_active_chlor_streams)}")
 
@@ -445,17 +469,8 @@ def handle_chlor_detect_stream():
 
                 threading.Thread(target=_push_to_callback, args=(callback_url, alarm_data), daemon=True).start()
 
-        def heartbeat_worker():
-            while not stop_event.is_set():
-                time.sleep(30)
-                if callback_url and not stop_event.is_set():
-                    heartbeat_data = {"message": "请求成功", "statusCode": 1}
-                    threading.Thread(target=_push_to_callback, args=(callback_url, heartbeat_data), daemon=True).start()
-
         def detect_worker():
             try:
-                if callback_url:
-                    threading.Thread(target=heartbeat_worker, daemon=True).start()
                 detect_video_chlor_stream(
                     video, CHLOR_YOLO_MODEL_PATH, scenario_ids,
                     callback=alert_callback, detect_areas=detect_areas,
