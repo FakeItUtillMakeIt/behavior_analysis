@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify
+import detect_behavior
 from detect_behavior import detect_video_combined_stream, download_videos, is_rtsp_url
-from scenarios import ALARM_NAMES, YOLO_SCENARIO_IDS, VIDEOMAE_SCENARIO_IDS
+from scenarios_behavior import ALARM_NAMES, YOLO_SCENARIO_IDS, VIDEOMAE_SCENARIO_IDS
 import time
 import os
 import threading

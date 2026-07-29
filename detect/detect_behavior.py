@@ -480,7 +480,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     Returns:
         dict: 最终检测结果
     """
-    from scenarios import run_scenario_checks, get_alarm_summary, check_det_in_area
+    from scenarios_behavior import run_scenario_checks, get_alarm_summary, check_det_in_area
     from boxmot.trackers.tracker_zoo import create_tracker
     from boxmot.trackers import OcSort
     
