@@ -9,7 +9,7 @@ import threading,time,requests
 from PIL import Image
 from logger import inner_logger
 from drawing_utils import draw_alarm_frame
-from scenarios import load_scenario_config
+from scenarios_behavior import load_scenario_config
 
 # VideoMAE 相关导入
 try:
@@ -31,7 +31,7 @@ def load_config():
     global _config
     if _config is None:
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        config_path = os.path.join(project_root, 'config', 'config.json')
+        config_path = os.path.join(project_root, 'config', 'behvior_config.json')
         try:
             with open(config_path, 'r') as f:
                 _config = json.load(f)

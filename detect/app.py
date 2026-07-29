@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify
-from detect_behavior import detect_video_combined_stream, load_config, download_videos, is_rtsp_url
+from detect_behavior import detect_video_combined_stream, download_videos, is_rtsp_url
 from scenarios import ALARM_NAMES, YOLO_SCENARIO_IDS, VIDEOMAE_SCENARIO_IDS
 import time
 import os
@@ -12,8 +12,9 @@ from logger import outter_logger, inner_logger
 app = Flask(__name__)
 
 # 加载配置
-config = load_config()
-YOLO_MODEL_PATH = config.get('yolo_model', './models/yolo/sevnce_cls13_1280_20260604.pt')
+behavior_config = detect_behavior.load_config()
+BEHAVIOR_YOLO_MODEL_PATH = behavior_config.get('yolo_model', './models/yolo/sevnce_cls13_1280_20260604.pt')
+CHLOR_YOLO_MODEL_PATH= ""
 
 # 管理活跃的流式检测任务
 _active_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float}
@@ -114,7 +115,7 @@ def handle_detect():
         
         # 并行流式检测
         detect_result = detect_video_combined_stream(
-            video_path, YOLO_MODEL_PATH, yolo_ids, videomae_ids, detect_areas=detect_areas
+            video_path, BEHAVIOR_YOLO_MODEL_PATH, yolo_ids, videomae_ids, detect_areas=detect_areas
         )
         
         cost_time = time.time() - start_time
@@ -246,7 +247,7 @@ def handle_detect_stream():
                 if callback_url:
                     threading.Thread(target=heartbeat_worker, daemon=True).start()
                 detect_video_combined_stream(
-                    video, YOLO_MODEL_PATH, yolo_ids, videomae_ids,
+                    video, BEHAVIOR_YOLO_MODEL_PATH, yolo_ids, videomae_ids,
                     callback=alert_callback, detect_areas=detect_areas,
                     stop_event=stop_event, alarm_callback=alarm_fused_callback
                 )
