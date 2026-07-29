@@ -1,7 +1,9 @@
 from flask import Flask, request, jsonify
 import detect_behavior,detect_chlor
 from detect_behavior import detect_video_combined_stream, download_videos, is_rtsp_url
+from detect_chlor import detect_video_chlor_stream
 from scenarios_behavior import ALARM_NAMES, YOLO_SCENARIO_IDS, VIDEOMAE_SCENARIO_IDS
+from scenarios_chlor import CHLOR_ALARM_NAMES, YOLO_SCENARIO_CHLOR_IDS
 import time
 import os
 import threading
@@ -14,12 +16,17 @@ app = Flask(__name__)
 
 # 加载配置
 behavior_config = detect_behavior.load_config()
+chlor_config = detect_chlor.load_config()
 BEHAVIOR_YOLO_MODEL_PATH = behavior_config.get('yolo_model', './models/yolo/sevnce_cls13_1280_20260604.pt')
-CHLOR_YOLO_MODEL_PATH= ""
+CHLOR_YOLO_MODEL_PATH= chlor_config.get('chlor_model','./models/yolo/chlor_cls4_20260317.pt')
 
 # 管理活跃的流式检测任务
 _active_streams = {}  # video -> {"stop_event": threading.Event, "start_time": float}
 _active_streams_lock = threading.Lock()
+
+# 管理活跃的氯碱流式检测任务
+_active_chlor_streams = {}
+_active_chlor_streams_lock = threading.Lock()
 
 
 def _push_to_callback(url, data):
@@ -358,6 +365,199 @@ def get_scenarios():
         }
     }), 200
 
+@app.route('/AI/chlor_analysis/v1/detect_stream', methods=['POST'])
+def handle_chlor_detect_stream():
+    """
+    氯碱异步流式检测接口
+
+    请求格式:
+    {
+        "video": "rtsp://...",
+        "scenario_ids": [0,1,2,3],
+        "detect_areas": [[x1,y1,x2,y2,x3,y3,x4,y4], ...],
+        "callback_url": "http://..."
+    }
+    """
+    try:
+        if not request.is_json:
+            return jsonify({
+                "statusCode": 1,
+                "statusMsg": "输入必须是json格式",
+                "result": {}
+            }), 400
+
+        data = request.get_json()
+        outter_logger.info(f"Chlor stream detect request: {data}")
+
+        video = data.get("video")
+        if not video:
+            return jsonify({
+                "statusCode": 1,
+                "statusMsg": "请提供 video 参数",
+                "result": {}
+            }), 400
+
+        scenario_ids = data.get("scenario_ids", list(CHLOR_ALARM_NAMES.keys()))
+        detect_areas = data.get("detect_areas", [])
+
+        for sid in scenario_ids:
+            if sid not in YOLO_SCENARIO_CHLOR_IDS:
+                return jsonify({
+                    "statusCode": 1,
+                    "statusMsg": f"无效的场景ID: {sid}，氯碱场景ID范围为 {YOLO_SCENARIO_CHLOR_IDS}",
+                    "result": {}
+                }), 400
+
+        callback_url = data.get("callback_url", "")
+        if callback_url:
+            parsed = urlparse(callback_url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                return jsonify({
+                    "statusCode": 1,
+                    "statusMsg": "callback_url 格式无效，须为 http:// 或 https:// 开头",
+                    "result": {}
+                }), 400
+            outter_logger.info(f"氯碱回调URL已设置: {callback_url}")
+
+        stop_event = threading.Event()
+
+        with _active_chlor_streams_lock:
+            _active_chlor_streams[video] = {
+                "stop_event": stop_event,
+                "start_time": time.time()
+            }
+            outter_logger.info(f"氯碱流式检测任务已注册: {video}, 当前活跃任务数: {len(_active_chlor_streams)}")
+
+        def alert_callback(frame_info):
+            if callback_url and frame_info.get('has_alarm', False):
+                alarm_data = {
+                    "type": "chlor_alarm",
+                    "video": video,
+                    "frame": frame_info.get('frame', 0),
+                    "timestamp": time.time()
+                }
+                if 'scenarios' in frame_info:
+                    alarm_data["scenarios"] = frame_info['scenarios']
+                if 'detection_count' in frame_info:
+                    alarm_data["detection_count"] = frame_info['detection_count']
+                if 'image_base64' in frame_info:
+                    alarm_data["alarm_img"] = frame_info['image_base64']
+
+                threading.Thread(target=_push_to_callback, args=(callback_url, alarm_data), daemon=True).start()
+
+        def heartbeat_worker():
+            while not stop_event.is_set():
+                time.sleep(30)
+                if callback_url and not stop_event.is_set():
+                    heartbeat_data = {"message": "请求成功", "statusCode": 1}
+                    threading.Thread(target=_push_to_callback, args=(callback_url, heartbeat_data), daemon=True).start()
+
+        def detect_worker():
+            try:
+                if callback_url:
+                    threading.Thread(target=heartbeat_worker, daemon=True).start()
+                detect_video_chlor_stream(
+                    video, CHLOR_YOLO_MODEL_PATH, scenario_ids,
+                    callback=alert_callback, detect_areas=detect_areas,
+                    stop_event=stop_event
+                )
+                outter_logger.info(f"氯碱流式检测任务已完成: {video}")
+            finally:
+                with _active_chlor_streams_lock:
+                    _active_chlor_streams.pop(video, None)
+                    outter_logger.info(f"氯碱流式检测任务已清理: {video}, 剩余活跃任务数: {len(_active_chlor_streams)}")
+
+        threading.Thread(target=detect_worker, daemon=True).start()
+
+        return jsonify({
+            "statusCode": 0,
+            "statusMsg": "success",
+            "result": {"video": video}
+        }), 200
+
+    except Exception as e:
+        import traceback
+        error_msg = f"{str(e)}\n{traceback.format_exc()}"
+        outter_logger.error(error_msg)
+        return jsonify({
+            "statusCode": 1,
+            "statusMsg": f"请求数据异常: {str(e)}",
+            "result": {}
+        }), 500
+
+
+@app.route('/AI/chlor_analysis/v1/stop', methods=['POST'])
+def handle_chlor_stop():
+    """
+    停止正在进行的氯碱流式检测任务
+
+    请求格式:
+    {
+        "video": "rtsp://..."
+    }
+    """
+    try:
+        if not request.is_json:
+            return jsonify({
+                "statusCode": 1,
+                "statusMsg": "输入必须是json格式",
+                "result": {}
+            }), 400
+
+        data = request.get_json()
+        video = data.get("video")
+
+        if not video:
+            return jsonify({
+                "statusCode": 1,
+                "statusMsg": "请提供 video 参数",
+                "result": {}
+            }), 400
+
+        with _active_chlor_streams_lock:
+            task = _active_chlor_streams.get(video)
+            if task is None:
+                return jsonify({
+                    "statusCode": 1,
+                    "statusMsg": f"未找到活跃的氯碱流式检测任务: {video}",
+                    "result": {}
+                }), 404
+
+            task["stop_event"].set()
+            outter_logger.info(f"氯碱流式检测停止请求已发送: {video}")
+
+        return jsonify({
+            "statusCode": 0,
+            "statusMsg": "success",
+            "result": {"stopped": True}
+        }), 200
+
+    except Exception as e:
+        import traceback
+        error_msg = f"{str(e)}\n{traceback.format_exc()}"
+        outter_logger.error(error_msg)
+        return jsonify({
+            "statusCode": 1,
+            "statusMsg": f"停止请求处理异常: {str(e)}",
+            "result": {}
+        }), 500
+
+
+@app.route('/AI/chlor_analysis/v1/scenarios', methods=['GET'])
+def handle_chlor_scenarios():
+    """获取氯碱支持的场景列表"""
+    scenarios = []
+    for sc_id, name in CHLOR_ALARM_NAMES.items():
+        scenarios.append({
+            "id": sc_id,
+            "name": name
+        })
+    return jsonify({
+        "statusCode": 0,
+        "result": {
+            "scenarios": scenarios
+        }
+    }), 200
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=10235, debug=False, threaded=True)

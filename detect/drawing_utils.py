@@ -333,3 +333,179 @@ def draw_alarm_frame(frame, detections, alarm_boxes, alarm_scenarios, alarm_coun
         return result_np
     
     return frame
+
+
+def draw_chlor_alarm_frame(frame, detections, alarm_scenarios, alarm_counts, logo_path=None, scenario_ids=None):
+    """
+    绘制氯碱告警帧：检测框 + 统计面板
+    
+    Args:
+        frame: numpy array (BGR格式)
+        detections: 检测结果列表 [x1, y1, x2, y2, conf, cls]
+        alarm_scenarios: 告警场景字典 {scenario_name: count}
+        alarm_counts: 告警计数 {scenario_id: count}
+        logo_path: logo图片路径
+        scenario_ids: 场景ID列表
+    
+    Returns:
+        numpy array (BGR格式) 绘制后的图像
+    """
+    result_img = frame.copy()
+    if isinstance(result_img, np.ndarray):
+        result_img = Image.fromarray(cv2.cvtColor(result_img, cv2.COLOR_BGR2RGB))
+    
+    className = ["crystallize", "fire", "smoke", "hose"]
+    colors = [(255, 0, 0), (0, 0, 255), (128, 128, 128), (0, 255, 255)]
+    
+    draw = ImageDraw.Draw(result_img)
+    for det in detections:
+        if len(det) >= 6:
+            x1, y1, x2, y2 = [int(c) for c in det[:4]]
+            conf = float(det[4])
+            cls = int(det[5])
+            name = className[cls] if cls < len(className) else str(cls)
+            color = colors[cls] if cls < len(colors) else (0, 255, 0)
+            draw.rectangle([x1, y1, x2, y2], outline=color, width=2)
+            draw.text((x1, y1 - 15), f"{name} {conf:.2f}", fill=color)
+    del draw
+    
+    if alarm_counts:
+        result_img = add_chlor_stats_panel(result_img, alarm_counts, logo_img=logo_path, scenario_ids=scenario_ids)
+    
+    if isinstance(result_img, Image.Image):
+        if result_img.mode == 'RGBA':
+            result_img = result_img.convert('RGB')
+        result_np = np.array(result_img)
+        result_np = cv2.cvtColor(result_np, cv2.COLOR_RGB2BGR)
+        return result_np
+    
+    return frame
+
+
+def add_chlor_stats_panel(image, alarm_message, logo_img=None, scenario_ids=None):
+    """
+    在图像左上角添加氯碱告警统计面板
+    
+    Args:
+        image: PIL Image
+        alarm_message: 告警计数字典 {scenario_id: count}
+        logo_img: logo图片路径或PIL Image
+        scenario_ids: 场景ID列表
+    
+    Returns:
+        PIL Image with stats panel
+    """
+    from scenarios_chlor import CHLOR_ALARM_NAMES
+    
+    img_width, img_height = image.size
+    BASE_WIDTH = 1920
+    BASE_HEIGHT = 1080
+    scale_ratio = max(img_width / BASE_WIDTH, img_height / BASE_HEIGHT)
+    
+    offset_x = int(20 * scale_ratio)
+    offset_y = int(20 * scale_ratio)
+    font_size_title = int(32 * scale_ratio)
+    font_size_item = int(28 * scale_ratio)
+    line_height = int(40 * scale_ratio)
+    
+    stats = {}
+    chlor_stats = {}
+    for sid, name in CHLOR_ALARM_NAMES.items():
+        if scenario_ids is None or sid in scenario_ids:
+            count = alarm_message.get(sid, alarm_message.get(name, 0))
+            chlor_stats[name] = count
+    if chlor_stats:
+        stats["氯碱检测" if image.mode else "Chlor-Alkali"] = chlor_stats
+    
+    if not stats:
+        return image
+    
+    total_lines = 0
+    logo_height = 0
+    logo_width = 0
+    if logo_img is not None:
+        if isinstance(logo_img, str):
+            logo = Image.open(logo_img)
+        else:
+            logo = logo_img
+        original_logo_width, original_logo_height = logo.size
+        max_logo_width = int(464 * scale_ratio * 0.4)
+        if original_logo_width > max_logo_width:
+            scale = max_logo_width / original_logo_width
+            logo_width = max_logo_width
+            logo_height = int(original_logo_height * scale)
+        else:
+            logo_width = original_logo_width
+            logo_height = original_logo_height
+        logo_lines = int(logo_height / line_height) if line_height > 0 else 0
+        total_lines += logo_lines
+    
+    for title, items in stats.items():
+        items_count = len(items)
+        if items_count > 0:
+            rows = (items_count + 1) // 2
+            total_lines += rows + 1
+    
+    panel_width = int(464 * scale_ratio)
+    if panel_width < 200:
+        panel_width = 200
+    panel_height = int(total_lines * line_height + offset_y * 2 + logo_height)
+    panel_width = min(panel_width, img_width - offset_x * 2)
+    panel_height = min(panel_height, img_height - offset_y * 2)
+    
+    if image.mode != 'RGBA':
+        image = image.convert('RGBA')
+    overlay = Image.new('RGBA', image.size, (0, 0, 0, 0))
+    draw_overlay = ImageDraw.Draw(overlay)
+    bg_color = (200, 200, 200, 200)
+    draw_overlay.rectangle([0, 0, panel_width, panel_height], fill=bg_color)
+    image = Image.alpha_composite(image, overlay)
+    
+    x = offset_x + int(10 * scale_ratio)
+    y = offset_y + int(20 * scale_ratio)
+    
+    if logo_img is not None:
+        if isinstance(logo_img, str):
+            logo = Image.open(logo_img)
+        else:
+            logo = logo_img
+        if logo.size[0] > 0:
+            target_width = int(panel_width * 0.4)
+            target_height = int(logo.size[1] * target_width / logo.size[0])
+            if target_height > panel_height * 0.3:
+                target_height = int(panel_height * 0.3)
+                target_width = int(logo.size[0] * target_height / logo.size[1])
+            try:
+                logo = logo.resize((target_width, target_height), Image.Resampling.LANCZOS)
+            except AttributeError:
+                logo = logo.resize((target_width, target_height), Image.LANCZOS)
+            logo_x = (panel_width - target_width) // 2
+            logo_y = 0
+            if logo.mode == 'RGBA':
+                image.paste(logo, (logo_x, logo_y), logo)
+            else:
+                image.paste(logo, (logo_x, logo_y))
+            y = logo_y + target_height + int(5 * scale_ratio)
+        else:
+            y = offset_y + int(30 * scale_ratio)
+    else:
+        y = offset_y + int(30 * scale_ratio)
+    
+    for title, items in stats.items():
+        image = put_text(image, (x, y), title, color=(0, 0, 200), text_size=font_size_title)
+        y += line_height
+        items_per_row = 2
+        item_spacing = int(panel_width * 0.5)
+        items_list = list(items.items())
+        for i in range(0, len(items_list), items_per_row):
+            row_items = items_list[i:i + items_per_row]
+            current_x = x
+            for name, value in row_items:
+                color = (255, 0, 0) if value > 0 else (0, 150, 0)
+                text = f"{name}({int(value)})"
+                image = put_text(image, (current_x, y), text, color=color, text_size=font_size_item)
+                current_x += item_spacing
+            y += line_height
+        y += int(5 * scale_ratio)
+    
+    return image

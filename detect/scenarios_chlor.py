@@ -2,30 +2,178 @@ import numpy as np
 from logger import inner_logger as logger
 
 
+# 配置阈值
 _crystal_thresh = 0.5
 _fire_thresh = 0.5
 _smoking_thresh = 0.5
 _hose_thresh = 0.5
+
+
 def load_scenario_config(config=None):
-    """加载场景检测配置"""
-    global _station_detector, _person_gather_min_count, _sleeping_threshold, _absent_threshold
+    """加载氯碱场景检测配置"""
+    global _crystal_thresh, _fire_thresh, _smoking_thresh, _hose_thresh
     
     if config:
         _crystal_thresh = config.get('crystal_thresh', 0.5)
         _fire_thresh = config.get('fire_thresh', 0.5)
         _smoking_thresh = config.get('smoking_thresh', 0.5)
         _hose_thresh = config.get('hose_thresh', 0.5)
-    
-CRYSTAL = 0
-FIRE =1
-SMOKING=2
-HOSE=3
 
-CHLOR_ALARM_NAMES={
-    CRYSTAL:"结晶",
-    FIRE:"焰火",
-    SMOKING:"烟雾",
-    HOSE:"软管"
+
+# 类别ID常量
+CRYSTAL = 0
+FIRE = 1
+SMOKING = 2
+HOSE = 3
+
+CHLOR_ALARM_NAMES = {
+    CRYSTAL: "结晶",
+    FIRE: "火焰",
+    SMOKING: "烟雾",
+    HOSE: "软管"
 }
 
-YOLO_SCENARIO_CHLOR_IDS = [0,1,2,3]
+# 每个场景对应的YOLO检测类别ID（与场景ID一致）
+SCENARIO_TO_CLASS = {
+    CRYSTAL: 0,
+    FIRE: 1,
+    SMOKING: 2,
+    HOSE: 3
+}
+
+# 每个场景的置信度阈值
+SCENARIO_THRESHOLDS = {
+    CRYSTAL: 0.5,
+    FIRE: 0.5,
+    SMOKING: 0.5,
+    HOSE: 0.5
+}
+
+YOLO_SCENARIO_CHLOR_IDS = [0, 1, 2, 3]
+
+
+def check_crystal(all_dets):
+    """结晶检测"""
+    logger.debug("check crystal")
+    count = 0
+    for det in all_dets:
+        if len(det) < 6:
+            continue
+        cls = int(det[5])
+        conf = float(det[4])
+        if cls == CRYSTAL and conf >= _crystal_thresh:
+            count += 1
+    return count
+
+
+def check_fire(all_dets):
+    """火焰检测"""
+    logger.debug("check fire")
+    count = 0
+    for det in all_dets:
+        if len(det) < 6:
+            continue
+        cls = int(det[5])
+        conf = float(det[4])
+        if cls == FIRE and conf >= _fire_thresh:
+            count += 1
+    return count
+
+
+def check_smoking(all_dets):
+    """烟雾检测"""
+    logger.debug("check smoke")
+    count = 0
+    for det in all_dets:
+        if len(det) < 6:
+            continue
+        cls = int(det[5])
+        conf = float(det[4])
+        if cls == SMOKING and conf >= _smoking_thresh:
+            count += 1
+    return count
+
+
+def check_hose(all_dets):
+    """软管检测"""
+    logger.debug("check hose")
+    count = 0
+    for det in all_dets:
+        if len(det) < 6:
+            continue
+        cls = int(det[5])
+        conf = float(det[4])
+        if cls == HOSE and conf >= _hose_thresh:
+            count += 1
+    return count
+
+
+# 告警映射
+CHLOR_ALARM_MAP = {
+    CRYSTAL: check_crystal,
+    FIRE: check_fire,
+    SMOKING: check_smoking,
+    HOSE: check_hose,
+}
+
+
+def get_threshold(scenario_id):
+    """获取场景对应的置信度阈值"""
+    if scenario_id == CRYSTAL:
+        return _crystal_thresh
+    elif scenario_id == FIRE:
+        return _fire_thresh
+    elif scenario_id == SMOKING:
+        return _smoking_thresh
+    elif scenario_id == HOSE:
+        return _hose_thresh
+    return 0.5
+
+
+def run_chlor_scenario_checks(all_dets, scenario_ids):
+    """
+    执行氯碱场景检测
+
+    Args:
+        all_dets: 所有检测结果，每个格式为 [x1, y1, x2, y2, conf, cls]
+        scenario_ids: 要执行的场景ID列表
+
+    Returns:
+        dict: 检测结果 {scenario_id: count}
+    """
+    results = {}
+    for scenario_id in scenario_ids:
+        if scenario_id in CHLOR_ALARM_MAP:
+            check_func = CHLOR_ALARM_MAP[scenario_id]
+            try:
+                count = check_func(all_dets)
+                results[scenario_id] = count
+                if count > 0:
+                    logger.warning(f"氯碱场景告警: {CHLOR_ALARM_NAMES.get(scenario_id, 'unknown')} (id={scenario_id}), count={count}")
+                else:
+                    logger.debug(f"Chlor scenario {scenario_id} ({CHLOR_ALARM_NAMES.get(scenario_id, 'unknown')}): {count}")
+            except Exception as e:
+                logger.error(f"Chlor scenario {scenario_id} check error: {e}")
+                results[scenario_id] = 0
+        else:
+            logger.warning(f"Unknown chlor scenario ID: {scenario_id}")
+            results[scenario_id] = 0
+    return results
+
+
+def get_chlor_alarm_summary(results):
+    """
+    获取氯碱告警摘要
+
+    Args:
+        results: 检测结果字典
+
+    Returns:
+        dict: 告警摘要 {scenario_name: count}
+    """
+    summary = {}
+    for scenario_id, count in results.items():
+        if count > 0:
+            name = CHLOR_ALARM_NAMES.get(scenario_id, f"chlor_scenario_{scenario_id}")
+            summary[name] = count
+    return summary
