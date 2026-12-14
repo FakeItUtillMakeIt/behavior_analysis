@@ -9,14 +9,39 @@ _smoking_thresh = 0.5
 _hose_thresh = 0.5
 
 
-# 模型类别名 → 类别 ID
-CHLOR_NAME_TO_ID = {
+# 模型类别名 → 场景 ID（场景 ID 与 adapt.md 的 objectClassId 口径一致）
+CHLOR_NAME_TO_SCENARIO = {
     "crystallize": 0,
     "fire": 1,
     "smoke": 2,
     "hose": 3,
     "hose_hose": 3,
 }
+
+# 兼容旧名
+CHLOR_NAME_TO_ID = CHLOR_NAME_TO_SCENARIO
+
+
+def build_class_map(names):
+    """
+    根据模型自带的类别名生成「模型类别 ID → 场景 ID」映射
+
+    这样换模型时类别顺序变化、类别被裁剪（例如只剩 fire/smoke）都不需要改代码。
+
+    Args:
+        names: model.names，形如 {0: 'fire', 1: 'smoke'}
+
+    Returns:
+        dict: {模型类别ID: 场景ID}
+    """
+    class_map = {}
+    for class_id, name in (names or {}).items():
+        key = str(name).strip().lower()
+        if key in CHLOR_NAME_TO_SCENARIO:
+            class_map[int(class_id)] = CHLOR_NAME_TO_SCENARIO[key]
+        else:
+            logger.warning(f"氯碱模型类别名未识别，已忽略: id={class_id}, name={name}")
+    return class_map
 
 
 def _apply_class_thresholds(raw):
@@ -174,13 +199,15 @@ def get_threshold(scenario_id):
     return 0.5
 
 
-def run_chlor_scenario_checks(all_dets, scenario_ids):
+def run_chlor_scenario_checks(all_dets, scenario_ids, class_map=None):
     """
     执行氯碱场景检测
 
     Args:
         all_dets: 所有检测结果，每个格式为 [x1, y1, x2, y2, conf, cls]
         scenario_ids: 要执行的场景ID列表
+        class_map: {模型类别ID: 场景ID}，由 build_class_map(model.names) 生成；
+                   None 时按旧约定认为模型类别 ID 与场景 ID 一致
 
     Returns:
         dict: 检测结果 {scenario_id: count}
@@ -190,7 +217,18 @@ def run_chlor_scenario_checks(all_dets, scenario_ids):
         if scenario_id in CHLOR_ALARM_MAP:
             check_func = CHLOR_ALARM_MAP[scenario_id]
             try:
-                count = check_func(all_dets)
+                if class_map is None:
+                    count = check_func(all_dets)
+                else:
+                    threshold = get_threshold(scenario_id)
+                    count = 0
+                    for det in all_dets:
+                        if len(det) < 6:
+                            continue
+                        if class_map.get(int(det[5])) != scenario_id:
+                            continue
+                        if float(det[4]) >= threshold:
+                            count += 1
                 results[scenario_id] = count
                 if count > 0:
                     logger.warning(f"氯碱场景告警: {CHLOR_ALARM_NAMES.get(scenario_id, 'unknown')} (id={scenario_id}), count={count}")

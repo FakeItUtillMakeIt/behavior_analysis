@@ -114,9 +114,12 @@ def _cuda_available():
         return False
 
 
-def evaluate_frame(frame, engine, scenario_ids, all_dets, detect_areas=None):
+def evaluate_frame(frame, engine, scenario_ids, all_dets, detect_areas=None, class_map=None):
     """
     单帧判定 + 画图
+
+    Args:
+        class_map: {模型类别ID: 场景ID}；氯碱/水迹水汽模型用类别名映射后传入
 
     Returns:
         dict: {"alarm_counts": {场景ID: 计数>0}, "scenarios": {名称: 计数}, "annotated": ndarray}
@@ -127,7 +130,7 @@ def evaluate_frame(frame, engine, scenario_ids, all_dets, detect_areas=None):
     if engine == ENGINE_CHLOR:
         from scenarios_chlor import run_chlor_scenario_checks, get_chlor_alarm_summary
         from drawing_utils import draw_chlor_alarm_frame
-        raw_counts = run_chlor_scenario_checks(all_dets, scenario_ids)
+        raw_counts = run_chlor_scenario_checks(all_dets, scenario_ids, class_map=class_map)
         names = get_chlor_alarm_summary(raw_counts)
         counts = {sid: c for sid, c in raw_counts.items() if c > 0}
         annotated = draw_chlor_alarm_frame(
@@ -136,7 +139,7 @@ def evaluate_frame(frame, engine, scenario_ids, all_dets, detect_areas=None):
     elif engine == ENGINE_WATER:
         from scenarios_water import run_water_scenario_checks, get_water_alarm_summary
         from drawing_utils import draw_water_alarm_frame
-        raw_counts = run_water_scenario_checks(all_dets, scenario_ids)
+        raw_counts = run_water_scenario_checks(all_dets, scenario_ids, class_map=class_map)
         names = get_water_alarm_summary(raw_counts)
         counts = {sid: c for sid, c in raw_counts.items() if c > 0}
         annotated = draw_water_alarm_frame(
@@ -156,6 +159,18 @@ def evaluate_frame(frame, engine, scenario_ids, all_dets, detect_areas=None):
         raise ValueError(f"不支持的引擎: {engine}")
 
     return {"alarm_counts": counts, "scenarios": names, "annotated": annotated}
+
+
+def build_engine_class_map(engine, model):
+    """按引擎从模型类别名生成映射（行为模型不需要，返回 None）"""
+    names = getattr(model, "names", None) or {}
+    if engine == ENGINE_CHLOR:
+        from scenarios_chlor import build_class_map
+        return build_class_map(names)
+    if engine == ENGINE_WATER:
+        from scenarios_water import build_class_map
+        return build_class_map(names)
+    return None
 
 
 def load_model(engine, spec):
@@ -194,7 +209,8 @@ def run_single_image(spec, engine, on_alarm=None, on_frame=None):
     model = load_model(engine, spec)
     dets = predict_frame(model, frame)
 
-    result = evaluate_frame(frame, engine, spec.scenario_ids, dets, spec.detect_areas)
+    class_map = build_engine_class_map(engine, model)
+    result = evaluate_frame(frame, engine, spec.scenario_ids, dets, spec.detect_areas, class_map=class_map)
 
     if result["alarm_counts"]:
         # 落盘标注图，与流式引擎行为一致

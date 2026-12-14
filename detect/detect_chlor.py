@@ -10,7 +10,7 @@ import threading,time
 from PIL import Image
 from logger import inner_logger
 from drawing_utils import draw_chlor_alarm_frame
-from scenarios_chlor import load_scenario_config, run_chlor_scenario_checks, get_chlor_alarm_summary, YOLO_SCENARIO_CHLOR_IDS, CHLOR_ALARM_NAMES
+from scenarios_chlor import load_scenario_config, run_chlor_scenario_checks, get_chlor_alarm_summary, YOLO_SCENARIO_CHLOR_IDS, CHLOR_ALARM_NAMES, build_class_map
 
 
 _chlor_config=None
@@ -32,7 +32,7 @@ def load_config():
             }
     
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for key in ['yolo_model']:
+    for key in ['chlor_model']:
         if key in _chlor_config and not os.path.isabs(_chlor_config[key]):
             _chlor_config[key] = os.path.join(project_root, _chlor_config[key].lstrip('./'))
     
@@ -115,6 +115,8 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
     alarm_cooldown = 5.0 if alarm_cooldown is None else float(alarm_cooldown)
 
     chlor_model = YOLO(chlor_model_path)
+    # 按模型自带类别名建立映射，兼容类别裁减/顺序变化
+    class_map = build_class_map(chlor_model.names)
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -187,7 +189,7 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
                     'class_name': chlor_model.names[int(cls)] if int(cls) < len(chlor_model.names) else str(cls),
                 })
 
-            scenario_results = run_chlor_scenario_checks(all_dets, scenario_ids)
+            scenario_results = run_chlor_scenario_checks(all_dets, scenario_ids, class_map=class_map)
             alarm_summary = get_chlor_alarm_summary(scenario_results)
             frame_scenarios = alarm_summary
             frame_has_alarm = bool(alarm_summary)

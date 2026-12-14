@@ -10,7 +10,7 @@ import threading, time
 from PIL import Image
 from logger import inner_logger
 from drawing_utils import draw_water_alarm_frame
-from scenarios_water import load_scenario_config, run_water_scenario_checks, get_water_alarm_summary, WATER_SCENARIO_IDS, WATER_ALARM_NAMES
+from scenarios_water import load_scenario_config, run_water_scenario_checks, get_water_alarm_summary, WATER_SCENARIO_IDS, WATER_ALARM_NAMES, build_class_map
 
 
 _water_config = None
@@ -116,6 +116,8 @@ def detect_video_water_stream(video_path, water_model_path, scenario_ids, callba
     alarm_cooldown = 5.0 if alarm_cooldown is None else float(alarm_cooldown)
 
     water_model = YOLO(water_model_path)
+    # 按模型自带类别名建立映射，兼容类别裁减/顺序变化
+    class_map = build_class_map(water_model.names)
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -185,7 +187,7 @@ def detect_video_water_stream(video_path, water_model_path, scenario_ids, callba
                     'class_name': water_model.names[int(cls)] if int(cls) < len(water_model.names) else str(cls),
                 })
 
-            scenario_results = run_water_scenario_checks(all_dets, scenario_ids)
+            scenario_results = run_water_scenario_checks(all_dets, scenario_ids, class_map=class_map)
             alarm_summary = get_water_alarm_summary(scenario_results)
             frame_scenarios = alarm_summary
             frame_has_alarm = bool(alarm_summary)
