@@ -20,3 +20,9 @@ def test_chlor_stream_accepts_overrides():
     for name in NEW_PARAMS:
         assert name in sig.parameters
         assert sig.parameters[name].default is None
+
+
+def test_videomae_stream_accepts_cooldown():
+    sig = inspect.signature(detect_behavior.detect_videomae_stream)
+    assert "alarm_cooldown" in sig.parameters
+    assert sig.parameters["alarm_cooldown"].default is None

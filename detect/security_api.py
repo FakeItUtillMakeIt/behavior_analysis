@@ -9,6 +9,8 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import queue
+import threading
 import time
 
 import cv2
@@ -40,6 +42,13 @@ security_bp = Blueprint("security", __name__, url_prefix="/AI/video/security")
 # 惰性初始化（测试可直接替换）
 _manager = None
 _config = None
+_config_lock = threading.Lock()
+_manager_lock = threading.Lock()
+
+# 告警投递队列：有界，满则丢弃（不重试）
+_delivery_queue = queue.Queue(maxsize=64)
+_delivery_lock = threading.Lock()
+_delivery_thread = None
 
 # 视频流探测超时（秒）
 STREAM_PROBE_TIMEOUT = 3.0
@@ -48,14 +57,19 @@ STREAM_PROBE_TIMEOUT = 3.0
 def get_config():
     global _config
     if _config is None:
-        _config = get_security_config()
+        with _config_lock:
+            if _config is None:
+                _config = get_security_config()
     return _config
 
 
 def get_manager():
     global _manager
     if _manager is None:
-        _manager = create_task_manager(get_config())
+        config = get_config()
+        with _manager_lock:
+            if _manager is None:
+                _manager = create_task_manager(config)
     return _manager
 
 
@@ -180,22 +194,50 @@ def apply_debug_mode(snapshot):
 
 # ==================== 真实 runner / preflight ====================
 
+def _open_capture(stream_url):
+    """打开视频源（便于测试替换）"""
+    return cv2.VideoCapture(stream_url)
+
+
 def _probe_stream(stream_url):
-    """探测视频流能否打开（本地文件先判存在）"""
-    is_rtsp = stream_url.lower().startswith(("rtsp://", "rtmp://", "http://", "https://"))
-    if not is_rtsp and not os.path.exists(stream_url):
+    """
+    探测视频流能否打开（本地文件先判存在）
+
+    cv2.VideoCapture 构造本身可能长时间阻塞，因此整体放进后台线程，
+    最坏情况在 STREAM_PROBE_TIMEOUT 秒后放弃探测。
+    """
+    is_network = stream_url.lower().startswith(("rtsp://", "rtmp://", "http://", "https://"))
+    if not is_network and not os.path.exists(stream_url):
         return False, f"视频文件不存在: {stream_url}"
 
-    deadline = time.time() + STREAM_PROBE_TIMEOUT
-    cap = cv2.VideoCapture(stream_url)
-    try:
-        while time.time() < deadline:
-            if cap.isOpened():
-                return True, ""
-            time.sleep(0.1)
-        return False, "视频流打开失败"
-    finally:
-        cap.release()
+    state = {}
+
+    def _probe():
+        cap = None
+        try:
+            cap = _open_capture(stream_url)
+            deadline = time.time() + STREAM_PROBE_TIMEOUT
+            while time.time() < deadline:
+                if cap.isOpened():
+                    state["ok"] = True
+                    return
+                time.sleep(0.1)
+        except Exception as e:
+            inner_logger.warning(f"视流探测异常: {e}")
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+
+    worker = threading.Thread(target=_probe, name="StreamProbe", daemon=True)
+    worker.start()
+    worker.join(STREAM_PROBE_TIMEOUT)
+
+    if state.get("ok"):
+        return True, ""
+    return False, "视频流打开失败"
 
 
 def _make_runner(config):
@@ -246,8 +288,62 @@ def _make_runner(config):
     return runner
 
 
+def _post_callback(url, payload):
+    """实际发送回调（不重试）"""
+    try:
+        resp = requests.post(url, json=payload, timeout=5)
+        if resp.status_code != 200:
+            inner_logger.warning(f"告警回调失败: url={url}, status={resp.status_code}, body={resp.text[:200]}")
+    except requests.RequestException as e:
+        inner_logger.error(f"告警回调异常: url={url}, error={e}")
+
+
+def _delivery_worker():
+    """单消费者投递线程：网络 IO 不占用引擎线程"""
+    while True:
+        url, payload = _delivery_queue.get()
+        try:
+            _post_callback(url, payload)
+        finally:
+            _delivery_queue.task_done()
+
+
+def _ensure_delivery_worker():
+    global _delivery_thread
+    with _delivery_lock:
+        if _delivery_thread is None or not _delivery_thread.is_alive():
+            _delivery_thread = threading.Thread(
+                target=_delivery_worker, name="SecurityCallback-Thread", daemon=True
+            )
+            _delivery_thread.start()
+
+
+def _enqueue_callback(spec, payload):
+    """
+    把回调放入有界队列
+
+    Returns:
+        bool: 是否入队成功（队列满或未配置回调地址时 False，不重试）
+    """
+    url = getattr(spec, "callback_url", "")
+    if not url:
+        return False
+
+    if _delivery_queue.full():
+        inner_logger.warning(f"告警回调队列已满，丢弃: id={getattr(spec, 'task_id', '')}")
+        return False
+
+    _ensure_delivery_worker()
+    try:
+        _delivery_queue.put_nowait((url, payload))
+        return True
+    except queue.Full:
+        inner_logger.warning(f"告警回调队列已满，丢弃: id={getattr(spec, 'task_id', '')}")
+        return False
+
+
 def _deliver_alarm(spec, alarm, config):
-    """把引擎告警转成契约回调并 POST 出去"""
+    """把引擎告警转成契约回调并入队"""
     if not spec.callback_url:
         return
 
@@ -263,12 +359,7 @@ def _deliver_alarm(spec, alarm, config):
             payload["resultImg"], snapshot.get("pushFrameW", 1920), snapshot.get("pushFrameH", 1080)
         )
 
-    try:
-        resp = requests.post(spec.callback_url, json=payload, timeout=5)
-        if resp.status_code != 200:
-            inner_logger.warning(f"告警回调失败: id={spec.task_id}, status={resp.status_code}, body={resp.text[:200]}")
-    except requests.RequestException as e:
-        inner_logger.error(f"告警回调异常: id={spec.task_id}, error={e}")
+    _enqueue_callback(spec, payload)
 
 
 def create_task_manager(config=None):
@@ -281,7 +372,7 @@ def create_task_manager(config=None):
     manager = TaskManager(
         runner=_make_runner(cfg),
         preflight=lambda spec: _probe_stream(spec.stream_url),
-        max_concurrency=int(cfg.snapshot().get("pipeConcurrency", 16)),
+        max_concurrency=lambda: cfg.snapshot().get("pipeConcurrency", 16),
         alarm_handler=alarm_handler,
     )
     apply_debug_mode(cfg.snapshot())
@@ -306,12 +397,17 @@ def add_url():
     manager = get_manager()
     results = []
     for item in payload:
-        spec, reason = build_task_spec(item)
-        if spec is None:
-            results.append({"id": (item or {}).get("id", "") if isinstance(item, dict) else "", "idMessage": reason, "success": False})
-            continue
-        ok, message = manager.add(spec)
-        results.append({"id": spec.task_id, "idMessage": message, "success": bool(ok)})
+        raw_id = item.get("id", "") if isinstance(item, dict) else ""
+        try:
+            spec, reason = build_task_spec(item)
+            if spec is None:
+                results.append({"id": raw_id, "idMessage": reason, "success": False})
+                continue
+            ok, message = manager.add(spec)
+            results.append({"id": spec.task_id, "idMessage": message, "success": bool(ok)})
+        except Exception as e:
+            inner_logger.error(f"addUrl 单项处理异常: id={raw_id}, error={e}")
+            results.append({"id": raw_id, "idMessage": f"参数或启动异常: {e}", "success": False})
 
     return jsonify({"message": "请求成功", "resultData": results, "statusCode": 1}), 200
 
@@ -326,12 +422,17 @@ def stop_url():
     manager = get_manager()
     results = []
     for item in payload:
-        task_id = (item or {}).get("id") if isinstance(item, dict) else None
-        if task_id is None or str(task_id).strip() == "":
+        task_id = item.get("id") if isinstance(item, dict) else None
+        raw_id = str(task_id) if task_id is not None else ""
+        if task_id is None or raw_id.strip() == "":
             results.append({"id": "", "idMessage": "缺少 id", "success": False})
             continue
-        ok, message = manager.stop(str(task_id))
-        results.append({"id": str(task_id), "idMessage": message, "success": bool(ok)})
+        try:
+            ok, message = manager.stop(raw_id)
+            results.append({"id": raw_id, "idMessage": message, "success": bool(ok)})
+        except Exception as e:
+            inner_logger.error(f"stopUrl 单项处理异常: id={raw_id}, error={e}")
+            results.append({"id": raw_id, "idMessage": f"停止异常: {e}", "success": False})
 
     return jsonify({"message": "请求成功", "resultData": results, "statusCode": 1}), 200
 

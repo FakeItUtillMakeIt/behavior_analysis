@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 
 from task_manager import TaskManager, TaskSpec
@@ -86,3 +87,79 @@ def test_alarm_handler_receives_alarms():
     time.sleep(0.05)
     assert received == [("t1", {"alarm": 1})]
     tm.shutdown_all()
+
+
+# ==================== 修复轮：评审发现 ====================
+
+def test_stop_does_not_remove_newer_task_with_same_id():
+    # 每个任务实例一个闸门，模拟"卡在 cap.read()、忽略 stop_event"
+    gates = [threading.Event(), threading.Event()]
+    counter = {"n": 0}
+    counter_lock = threading.Lock()
+
+    def stubborn_runner(spec, stop_event, on_alarm, on_frame):
+        with counter_lock:
+            idx = counter["n"]
+            counter["n"] += 1
+        gates[idx].wait(2)
+
+    tm = TaskManager(runner=stubborn_runner, max_concurrency=4)
+    assert tm.add(make_spec("t1"))[0] is True
+    ok, _ = tm.stop("t1", timeout=0.05)
+    assert ok is True
+
+    # 旧线程还没退出，立刻用同 id 重新添加
+    assert tm.add(make_spec("t1"))[0] is True
+    gates[0].set()
+    time.sleep(0.2)
+
+    # 旧线程退出不得删掉新任务
+    assert [row["id"] for row in tm.query()] == ["t1"]
+    gates[1].set()
+    tm.shutdown_all()
+
+
+def test_alarms_ignored_after_stop():
+    received = []
+    first_alarm = threading.Event()
+
+    def runner(spec, stop_event, on_alarm, on_frame):
+        while not stop_event.is_set():
+            on_alarm({"seq": "during"})
+            first_alarm.set()
+            time.sleep(0.01)
+        on_alarm({"seq": "after-stop"})
+
+    tm = TaskManager(runner=runner, alarm_handler=lambda spec, alarm: received.append(alarm), max_concurrency=4)
+    tm.add(make_spec())
+    assert first_alarm.wait(1)
+    tm.stop("t1")
+    time.sleep(0.1)
+    assert {"seq": "after-stop"} not in received
+
+
+def test_concurrency_limit_can_be_callable():
+    limit = [1]
+
+    def runner(spec, stop_event, on_alarm, on_frame):
+        stop_event.wait(1)
+
+    tm = TaskManager(runner=runner, max_concurrency=lambda: limit[0])
+    assert tm.add(make_spec("a"))[0] is True
+    assert tm.add(make_spec("b"))[0] is False
+    limit[0] = 2
+    assert tm.add(make_spec("b"))[0] is True
+    tm.shutdown_all()
+
+
+def test_runner_natural_exit_sets_stop_event():
+    stop_seen = {}
+
+    def ending_runner(spec, stop_event, on_alarm, on_frame):
+        pass  # 立刻正常退出
+
+    tm = TaskManager(runner=ending_runner, max_concurrency=4)
+    tm.add(make_spec())
+    time.sleep(0.1)
+    task = tm._tasks.get("t1")
+    assert task is None  # 已从注册表移除

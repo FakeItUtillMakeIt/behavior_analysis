@@ -73,8 +73,17 @@ class SecurityConfig:
             inner_logger.warning("安全接口配置格式异常，使用默认值")
             return
         for key, value in stored.items():
-            if key in DEFAULT_CONFIG:
+            if key not in DEFAULT_CONFIG:
+                continue
+            # 复用校验逻辑，非法值回退默认值，避免手改配置把服务卡死
+            try:
+                ok, reason = self._validate({key: value})
+            except Exception as e:
+                ok, reason = False, str(e)
+            if ok:
                 self._data[key] = value
+            else:
+                inner_logger.warning(f"安全接口配置项 {key} 非法（{reason}），回退默认值 {DEFAULT_CONFIG[key]}")
 
     def _validate(self, patch):
         """校验补丁，返回 (是否合法, 中文原因)"""

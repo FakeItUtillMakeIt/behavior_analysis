@@ -221,3 +221,17 @@ docker run -p 10235:10235 behavior_analysis
 1. 一个 `id` 一个算法，重复 `id` 返回 `success=false`。
 2. `doPushStream` / `pushStreamUrl` / `isHwStream` 当前只接收与回显，**推流尚未实现**。
 3. 打架（内部场景 11）在 adapt.md 中无告警码，不推送回调。
+
+### 配置项生效口径（重要）
+
+| 配置项 | 生效方式 | 说明 |
+|--------|----------|------|
+| `is_debug_mode` | 立即热生效 | 改完立即影响日志级别（含旧接口日志） |
+| `pipeConcurrency` | 立即热生效 | 每次 `addUrl` 准入时按当前值判断 |
+| `alarm_tiem_interval` | 新建任务生效 | 已运行任务的冷却不变；视频流探测超时不随此值变化 |
+| `infermodel_skip_frame` | 新建任务生效 | 传给引擎 `skip_frame` |
+| `threshold_alarm_framenumber` / `threshold_alarm_rate` | 仅最终判定 | 只用于本地视频结束时"整段告警率"判定，流式场景不产生可观察影响 |
+| `pushFrameW` / `pushFrameH` | 每次回调生效 | 只缩放 `resultImg`，`oriImg` 保持原图 |
+| `pull_skip_frame` / `area_threshold` / `is_area_filtering` | 仅存取回显 | 本期不驱动检测行为 |
+
+说明：`alarm_tiem_interval` 对行为算法的融合告警与 VideoMAE 告警均生效（同一冷却值）。

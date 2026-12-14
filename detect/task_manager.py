@@ -60,13 +60,28 @@ class TaskManager:
         """
         self._runner = runner
         self._preflight = preflight or (lambda spec: (True, ""))
-        self._max_concurrency = max(1, int(max_concurrency))
+        # 允许传入可调用对象，实现并发上限热生效
+        self._max_concurrency = max_concurrency
         self._clock = clock
         self._alarm_handler = alarm_handler
         self._tasks = {}
         self._lock = threading.Lock()
 
     # ---------- 内部 ----------
+
+    def _limit(self):
+        """当前并发上限（支持 callable，热生效）"""
+        raw = self._max_concurrency
+        if callable(raw):
+            try:
+                raw = raw()
+            except Exception as e:
+                inner_logger.error(f"读取并发上限失败，回退 16: {e}")
+                raw = 16
+        try:
+            return max(1, int(raw))
+        except (TypeError, ValueError):
+            return 16
 
     def _on_frame(self, task):
         """记录一帧处理时间，用于 fps 统计"""
@@ -92,17 +107,20 @@ class TaskManager:
             task.state = 0
             task.msg = f"运行异常: {e}"
         finally:
+            # 无论正常结束还是异常，都置位停止信号，确保引擎子线程退出
+            task.stop_event.set()
             with self._lock:
-                if self._tasks.get(spec.task_id) is task and task.state == 1:
-                    # 流结束等自然退出
-                    task.state = 0
-                    task.msg = "已结束"
-                self._tasks.pop(spec.task_id, None)
+                if self._tasks.get(spec.task_id) is task:
+                    if task.state == 1:
+                        # 流结束等自然退出
+                        task.state = 0
+                        task.msg = "已结束"
+                    self._tasks.pop(spec.task_id, None)
                 inner_logger.info(f"任务 {spec.task_id} 已退出，剩余任务数: {len(self._tasks)}")
 
     def _on_alarm(self, task, alarm):
-        """告警回调：转交注入的 alarm_handler"""
-        if self._alarm_handler is None:
+        """告警回调：转交注入的 alarm_handler（任务停止后不再投递）"""
+        if self._alarm_handler is None or task.stop_event.is_set():
             return
         try:
             self._alarm_handler(task.spec, alarm)
@@ -125,7 +143,7 @@ class TaskManager:
         with self._lock:
             if spec.task_id in self._tasks:
                 return False, "id已存在"
-            if len(self._tasks) >= self._max_concurrency:
+            if len(self._tasks) >= self._limit():
                 return False, "并发已达上限"
 
         ok, reason = self._preflight(spec)
@@ -137,7 +155,7 @@ class TaskManager:
             # 预检期间可能被其他线程抢先占用
             if spec.task_id in self._tasks:
                 return False, "id已存在"
-            if len(self._tasks) >= self._max_concurrency:
+            if len(self._tasks) >= self._limit():
                 return False, "并发已达上限"
             self._tasks[spec.task_id] = task
 
@@ -146,7 +164,14 @@ class TaskManager:
             name=f"Task-{spec.task_id}", daemon=True
         )
         task.thread = thread
-        thread.start()
+        try:
+            thread.start()
+        except Exception as e:
+            with self._lock:
+                if self._tasks.get(spec.task_id) is task:
+                    self._tasks.pop(spec.task_id, None)
+            inner_logger.error(f"任务 {spec.task_id} 线程启动失败: {e}")
+            return False, f"任务启动失败: {e}"
         inner_logger.info(f"任务已启动: id={spec.task_id}, algorithmCode={spec.algorithm_code}, url={spec.stream_url}")
         return True, "任务已启动"
 

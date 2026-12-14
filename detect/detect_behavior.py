@@ -267,7 +267,7 @@ def download_videos(url):
         return None
 
 
-def detect_videomae_stream(video_path, threshold=0.7, callback=None, stop_event=None):
+def detect_videomae_stream(video_path, threshold=0.7, callback=None, stop_event=None, alarm_cooldown=None):
     """
     VideoMAE 流式检测 - 持续从RTSP流读取帧并预测行为
     
@@ -275,10 +275,13 @@ def detect_videomae_stream(video_path, threshold=0.7, callback=None, stop_event=
         video_path: RTSP流地址
         threshold: 置信度阈值
         callback: 回调函数 callback(result)
+        stop_event: 停止事件
+        alarm_cooldown: 告警冷却秒数，None 时默认 5.0
     
     Returns:
         dict: 最终检测结果
     """
+    alarm_cooldown = 5.0 if alarm_cooldown is None else float(alarm_cooldown)
     model, processor, class_mapping = load_videomae_model()
     if model is None:
         inner_logger.error("VideoMAE 模型未加载")
@@ -306,7 +309,6 @@ def detect_videomae_stream(video_path, threshold=0.7, callback=None, stop_event=
     frame_buffer = []
     last_sample_time = time.time()
     last_alarm_time = 0  # 上次告警时间
-    alarm_cooldown = 5.0  # 告警冷却时间（秒）
     frame_count = 0
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     
@@ -986,7 +988,7 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
             
             if is_rtsp_url(video_path):
                 # RTSP流：持续流式检测
-                videomae_result = detect_videomae_stream(video_path, threshold=threshold, callback=videomae_callback, stop_event=stop_event)
+                videomae_result = detect_videomae_stream(video_path, threshold=threshold, callback=videomae_callback, stop_event=stop_event, alarm_cooldown=alarm_cooldown)
                 if videomae_result:
                     with result_lock:
                         result['behavior'] = videomae_result.get('behavior')

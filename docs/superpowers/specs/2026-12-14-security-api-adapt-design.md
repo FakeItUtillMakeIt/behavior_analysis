@@ -225,7 +225,7 @@ POST callBackUrl
 | `area_threshold` | 最小框面积 | 只存取回显 |
 | `is_area_filtering` | 区域过滤开关 | 只存取回显（区域过滤仍由 `polPoints` 是否为空决定） |
 
-- 热生效：`alarm_tiem_interval`、`pipeConcurrency`、`is_debug_mode`；其余在 `addUrl` 时读取快照。
+- 生效口径（实现后修订）：`is_debug_mode`、`pipeConcurrency` 立即热生效；`alarm_tiem_interval`、`infermodel_skip_frame` 对之后新建的任务生效；`threshold_alarm_framenumber`/`threshold_alarm_rate` 仅参与本地视频的整段告警率判定；`pushFrameW/H` 每次回调生效；`pull_skip_frame`/`area_threshold`/`is_area_filtering` 仅存取回显。
 - 持久化：`modifyConfig` 成功后原子写回 `config/security_config.json`，重启沿用。
 
 ### 5.9 响应语义

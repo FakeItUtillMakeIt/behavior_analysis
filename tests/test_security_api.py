@@ -163,3 +163,113 @@ def test_apply_debug_mode(monkeypatch):
     monkeypatch.setattr(logger.inner_logger, "setLevel", lambda lvl: setattr(logger.inner_logger, "level", lvl))
     security_api.apply_debug_mode({"is_debug_mode": True})
     assert logger.inner_logger.level == logger.logging.DEBUG
+
+
+# ==================== 修复轮：评审发现 ====================
+
+def test_add_url_scalar_object_class_id_treated_as_single_value(client):
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "s1", "streamUrl": "rtsp://x", "algorithmCode": 0, "objectClassId": 3},
+    ]).get_json()
+    assert body["resultData"][0]["success"] is True
+    spec = security_api._manager.added[-1]
+    assert spec.scenario_ids == [2]
+
+
+def test_add_url_malformed_item_does_not_break_batch(client):
+    body = client.post("/AI/video/security/addUrl", json=[
+        "bad-item",
+        {"id": "ok1", "streamUrl": "rtsp://x", "algorithmCode": 0},
+    ]).get_json()
+    assert body["statusCode"] == 1
+    assert body["resultData"][0]["success"] is False
+    assert body["resultData"][1]["success"] is True
+
+
+def test_add_url_pol_points_string_falls_back_to_full_frame(client):
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "p1", "streamUrl": "rtsp://x", "algorithmCode": 0, "polPoints": "garbage"},
+    ]).get_json()
+    assert body["resultData"][0]["success"] is True
+    assert security_api._manager.added[-1].detect_areas == []
+
+
+def test_deliver_alarm_enqueues_contract_payload(monkeypatch):
+    captured = {}
+
+    def fake_enqueue(spec, payload):
+        captured.update(payload)
+        return True
+
+    monkeypatch.setattr(security_api, "_enqueue_callback", fake_enqueue)
+    spec = type("S", (), {"task_id": "t1", "common_param": None,
+                          "callback_url": "http://cb", "algorithm_code": 0})()
+    security_api._deliver_alarm(spec, {"alarm_counts": {0: 1}, "ori_img": "A", "alarm_img": "B"}, FakeConfig())
+    assert captured["statusCode"] == 103
+    assert captured["id"] == "t1"
+    assert captured["oriImg"] == "A"
+
+
+def test_enqueue_callback_drops_when_queue_full(monkeypatch):
+    import queue
+    full = queue.Queue(maxsize=1)
+    full.put_nowait({"dummy": 1})
+    monkeypatch.setattr(security_api, "_delivery_queue", full)
+    spec = type("S", (), {"task_id": "t1", "callback_url": "http://cb"})()
+    assert security_api._enqueue_callback(spec, {"id": "t1"}) is False
+
+
+def test_post_callback_posts_json(monkeypatch):
+    posted = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+    monkeypatch.setattr(security_api.requests, "post",
+                        lambda url, json=None, timeout=5: posted.append((url, json)) or Resp())
+    security_api._post_callback("http://cb", {"id": "t1"})
+    assert posted == [("http://cb", {"id": "t1"})]
+
+
+def test_probe_stream_timeout_is_bounded(monkeypatch):
+    import time as _time
+
+    class SlowCap:
+        def isOpened(self):
+            return False
+
+        def release(self):
+            pass
+
+    def slow_open(url):
+        _time.sleep(5)
+        return SlowCap()
+
+    monkeypatch.setattr(security_api, "_open_capture", slow_open)
+    started = _time.time()
+    ok, msg = security_api._probe_stream("rtsp://129.0.0.1/stream")
+    elapsed = _time.time() - started
+    assert ok is False
+    assert elapsed < 4
+
+
+def test_probe_stream_missing_local_file():
+    ok, msg = security_api._probe_stream("/tmp/definitely_not_here_9527.mp4")
+    assert ok is False and "不存在" in msg
+
+
+def test_get_manager_is_singleton_under_threads(monkeypatch):
+    import threading
+
+    calls = []
+    monkeypatch.setattr(security_api, "_manager", None)
+    monkeypatch.setattr(security_api, "create_task_manager",
+                        lambda *a, **k: (calls.append(1), object())[1])
+
+    threads = [threading.Thread(target=security_api.get_manager) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1

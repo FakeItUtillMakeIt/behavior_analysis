@@ -32,3 +32,12 @@ def test_update_rejects_bad_value(tmp_path):
     assert cfg.update({"alarm_tiem_interval": -1})[0] is False
     assert cfg.update({"is_debug_mode": "yes"})[0] is False
     assert cfg.update({"threshold_alarm_rate": 2.0})[0] is False
+
+
+def test_load_ignores_invalid_values(tmp_path):
+    p = tmp_path / "cfg.json"
+    p.write_text('{"pipeConcurrency": null, "alarm_tiem_interval": -3, "is_debug_mode": "yes"}')
+    cfg = SecurityConfig(str(p))
+    assert cfg.get("pipeConcurrency") == 16
+    assert cfg.get("alarm_tiem_interval") == 5
+    assert cfg.get("is_debug_mode") is False

@@ -124,6 +124,13 @@ def translate_object_class_ids(algorithm_code, object_class_ids):
     if not mapping:
         return [], []
 
+    if object_class_ids is None:
+        return list(mapping.values()), []
+
+    # 标量按单值处理（上游常把 [2] 写成 2）
+    if not isinstance(object_class_ids, (list, tuple)):
+        object_class_ids = [object_class_ids]
+
     if not object_class_ids:
         return list(mapping.values()), []
 
