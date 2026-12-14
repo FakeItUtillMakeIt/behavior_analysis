@@ -257,3 +257,31 @@ docker run -p 10235:10235 behavior_analysis
 - 支持：行为 `0/1/2/3/9/10/13/14`（空则不传自动收敛）、氯碱 `0-3`、水迹水汽 `0-1`
 - 不支持：`4` 睡岗、`5` 离岗（需岗位历史）、`6` 攀爬（VideoMAE 需视频）；显式请求返回 `success=false`
 - 任务执行一次即结束，`queryUrl` 只在执行瞬间可见
+
+### 每类置信度阈值（`class_thresholds`）
+
+三个模型各自在自己的配置文件里配置 `class_thresholds`，键为**类别名**（也接受数字类别 ID），值为置信度下限：
+
+| 配置文件 | 可用类别名 |
+|---|---|
+| `config/behvior_config.json` | `person` `head` `helmet` `clothes_red` `clothes_gray` `clothes_yellow` `clothes_blue` `clothes_similar` `clothes_reflective` `phone` `smoking` `down` `safety_belt` |
+| `config/chlor_config.json` | `crystallize` `fire` `smoke` `hose_hose` |
+| `config/water_config.json` | `water` `smoke`（`smoke` 即"水汽"） |
+
+示例（水迹水汽，把"水汽"阈值降到 0.3，其余不动）：
+
+```json
+{
+  "water_model": "./models/yolo/water_steam.pt",
+  "class_thresholds": { "smoke": 0.3 }
+}
+```
+
+规则：
+- 行为算法：`class_thresholds` 作为检测过滤门槛（未列出的类别不过滤；空对象 `{}` 等于关闭过滤）
+- 氯碱 / 水迹水汽：`class_thresholds` 覆盖原有 `crystal_thresh/fire_thresh/smoking_thresh/hose_thresh`、`water_thresh/steam_thresh`（旧键保留兼容，默认 0.5）
+- 生效时机：下次 `addUrl` / 下次加载配置时生效（运行中的流式任务不受影响）
+
+### 单图告警图片
+
+单图模式命中告警时也会把标注图落到 `alert_images/`，文件名：`image_alarm_{时间}_{id}_status{告警码}.jpg`。

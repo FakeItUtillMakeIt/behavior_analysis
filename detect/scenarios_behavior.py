@@ -34,12 +34,13 @@ _absent_threshold = 30
 
 def load_scenario_config(config=None):
     """加载场景检测配置"""
-    global _station_detector, _person_gather_min_count, _sleeping_threshold, _absent_threshold
+    global _station_detector, _person_gather_min_count, _sleeping_threshold, _absent_threshold, _class_thresholds
     
     if config:
         _person_gather_min_count = config.get('person_gather_min_count', 3)
         _sleeping_threshold = config.get('sleeping_threshold', 30)
         _absent_threshold = config.get('absent_threshold', 30)
+        _class_thresholds = parse_class_thresholds(config.get('class_thresholds'))
         _station_detector = get_station_detector(config)
     else:
         _station_detector = get_station_detector()
@@ -60,6 +61,63 @@ SMOKING = 10
 DOWN = 11
 SAFETY_BELT = 12
 SLEEPING = 13
+
+# 模型类别名 → 类别 ID（用于 class_thresholds 配置）
+CLASS_NAME_TO_ID = {
+    "person": PERSON,
+    "head": HEAD,
+    "helmet": HELMET,
+    "clothes_red": CLOTHES_RED,
+    "clothes_gray": CLOTHES_GRAY,
+    "clothes_yellow": CLOTHES_YELLOW,
+    "clothes_blue": CLOTHES_BLUE,
+    "clothes_similar": CLOTHES_SIMILAR,
+    "clothes_reflective": CLOTHES_REFLECTIVE,
+    "phone": PHONE,
+    "smoking": SMOKING,
+    "down": DOWN,
+    "safety_belt": SAFETY_BELT,
+    "sleeping": SLEEPING,
+}
+
+# 每类置信度阈值 {类别ID: 阈值}，空表示不过滤
+_class_thresholds = {}
+
+
+def parse_class_thresholds(raw):
+    """把配置里的 class_thresholds 解析成 {类别ID: 阈值}，支持类别名或数字键"""
+    result = {}
+    if not isinstance(raw, dict):
+        return result
+    for key, value in raw.items():
+        try:
+            conf = float(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(key, str) and key in CLASS_NAME_TO_ID:
+            class_id = CLASS_NAME_TO_ID[key]
+        else:
+            try:
+                class_id = int(key)
+            except (TypeError, ValueError):
+                continue
+        result[class_id] = conf
+    return result
+
+
+def filter_by_class_thresholds(dets):
+    """按每类置信度阈值过滤检测结果"""
+    if not _class_thresholds:
+        return dets
+    kept = []
+    for det in dets:
+        if len(det) < 6:
+            kept.append(det)
+            continue
+        threshold = _class_thresholds.get(int(det[5]), 0.0)
+        if float(det[4]) >= threshold:
+            kept.append(det)
+    return kept
 
 
 # ==================== 工具函数 ====================
@@ -972,6 +1030,9 @@ def run_scenario_checks(all_dets, scenario_ids, num_classes=14, track_info=None,
     Returns:
         dict: 检测结果 {scenario_id: count}
     """
+    # 先按每类置信度阈值过滤
+    all_dets = filter_by_class_thresholds(all_dets)
+
     # 按类别分类检测结果（包含跟踪信息）
     boxes_by_class = classify_detections(all_dets, num_classes, track_info)
     

@@ -9,17 +9,21 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+import time
 
 import cv2
 import numpy as np
 
-from alarm_mapping import ENGINE_BEHAVIOR, ENGINE_CHLOR, ENGINE_WATER
+from alarm_mapping import ENGINE_BEHAVIOR, ENGINE_CHLOR, ENGINE_WATER, pick_alarm_code
 from logger import inner_logger
 
 # 图片大小上限（解码前字符串约 4/3 倍，按解码后字节判断）
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 _LOGO_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resource", "logo.png")
+
+# 单图告警标注图落盘目录
+ALERT_IMG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "alert_images")
 
 
 def _logo():
@@ -191,6 +195,23 @@ def run_single_image(spec, engine, on_alarm=None, on_frame=None):
     dets = predict_frame(model, frame)
 
     result = evaluate_frame(frame, engine, spec.scenario_ids, dets, spec.detect_areas)
+
+    if result["alarm_counts"]:
+        # 落盘标注图，与流式引擎行为一致
+        try:
+            os.makedirs(ALERT_IMG_DIR, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            code_list = []
+            for sid in sorted(result["alarm_counts"]):
+                code = pick_alarm_code(engine, {sid: 1})
+                if code:
+                    code_list.append(str(code))
+            codes = "+".join(code_list) if code_list else "alarm"
+            img_path = os.path.join(ALERT_IMG_DIR, f"image_alarm_{stamp}_{spec.task_id}_status{codes}.jpg")
+            cv2.imwrite(img_path, result["annotated"])
+            inner_logger.info(f"单图告警图片已保存: {img_path}")
+        except Exception as e:
+            inner_logger.error(f"单图告警图片保存失败: {e}")
 
     if result["alarm_counts"] and on_alarm is not None:
         _, ori_buf = cv2.imencode(".jpg", frame)

@@ -11,6 +11,37 @@ _water_thresh = 0.5
 _steam_thresh = 0.5
 
 
+# 模型类别名 → 类别 ID（water_steam.pt 的类别为 water / smoke）
+WATER_NAME_TO_ID = {
+    "water": 0,
+    "smoke": 1,
+    "steam": 1,
+}
+
+
+def _apply_class_thresholds(raw):
+    """class_thresholds 覆盖对应的场景阈值（支持类别名或数字键）"""
+    global _water_thresh, _steam_thresh
+    if not isinstance(raw, dict):
+        return
+    for key, value in raw.items():
+        try:
+            conf = float(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(key, str) and key in WATER_NAME_TO_ID:
+            class_id = WATER_NAME_TO_ID[key]
+        else:
+            try:
+                class_id = int(key)
+            except (TypeError, ValueError):
+                continue
+        if class_id == 0:
+            _water_thresh = conf
+        elif class_id == 1:
+            _steam_thresh = conf
+
+
 def load_scenario_config(config=None):
     """加载水迹水汽场景检测配置"""
     global _water_thresh, _steam_thresh
@@ -18,6 +49,7 @@ def load_scenario_config(config=None):
     if config:
         _water_thresh = config.get('water_thresh', 0.5)
         _steam_thresh = config.get('steam_thresh', 0.5)
+        _apply_class_thresholds(config.get('class_thresholds'))
 
 
 # 类别ID常量

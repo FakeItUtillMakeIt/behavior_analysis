@@ -9,6 +9,49 @@ _smoking_thresh = 0.5
 _hose_thresh = 0.5
 
 
+# 模型类别名 → 类别 ID
+CHLOR_NAME_TO_ID = {
+    "crystallize": 0,
+    "fire": 1,
+    "smoke": 2,
+    "hose": 3,
+    "hose_hose": 3,
+}
+
+
+def _apply_class_thresholds(raw):
+    """class_thresholds 覆盖对应的场景阈值（支持类别名或数字键）"""
+    global _crystal_thresh, _fire_thresh, _smoking_thresh, _hose_thresh
+    if not isinstance(raw, dict):
+        return
+    targets = {
+        0: "_crystal_thresh",
+        1: "_fire_thresh",
+        2: "_smoking_thresh",
+        3: "_hose_thresh",
+    }
+    for key, value in raw.items():
+        try:
+            conf = float(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(key, str) and key in CHLOR_NAME_TO_ID:
+            class_id = CHLOR_NAME_TO_ID[key]
+        else:
+            try:
+                class_id = int(key)
+            except (TypeError, ValueError):
+                continue
+        if class_id == 0:
+            _crystal_thresh = conf
+        elif class_id == 1:
+            _fire_thresh = conf
+        elif class_id == 2:
+            _smoking_thresh = conf
+        elif class_id == 3:
+            _hose_thresh = conf
+
+
 def load_scenario_config(config=None):
     """加载氯碱场景检测配置"""
     global _crystal_thresh, _fire_thresh, _smoking_thresh, _hose_thresh
@@ -18,6 +61,7 @@ def load_scenario_config(config=None):
         _fire_thresh = config.get('fire_thresh', 0.5)
         _smoking_thresh = config.get('smoking_thresh', 0.5)
         _hose_thresh = config.get('hose_thresh', 0.5)
+        _apply_class_thresholds(config.get('class_thresholds'))
 
 
 # 类别ID常量

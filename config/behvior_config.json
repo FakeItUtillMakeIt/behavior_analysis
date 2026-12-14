@@ -21,5 +21,6 @@
     "position_threshold": 30.0,
     "min_history_size": 50,
     "region_expand_ratio": 0.2
-  }
+  },
+  "class_thresholds": {}
 }

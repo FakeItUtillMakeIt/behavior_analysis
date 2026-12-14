@@ -1,3 +1,4 @@
 {
-    "water_model":"./models/yolo/water_steam.pt"
+  "water_model": "./models/yolo/water_steam.pt",
+  "class_thresholds": {}
 }
