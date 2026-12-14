@@ -7,4 +7,5 @@ transformers
 pillow
 numpy
 requests
+scipy
 boxmot == 21.0.0
