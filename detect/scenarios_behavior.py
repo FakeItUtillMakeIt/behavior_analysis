@@ -774,22 +774,18 @@ def person_wear_safety_belt_check(det):
     if not person_boxs:
         return 0
     
+    # 区域过滤已在 run_scenario_checks 之前完成，这里只按"人身上是否有安全带框"判定
     no_safety_belt_num = 0
-    
     for person in person_boxs:
         person_box = person[:4] if len(person) >= 4 else person
-        safety_belt_detected = False
-        
-        if not safety_belt_boxs:
-            safety_belt_detected = True
-        else:
-            for safety_belt in safety_belt_boxs:
-                safety_belt_center = ((safety_belt[0] + safety_belt[2]) / 2, (safety_belt[1] + safety_belt[3]) / 2)
-                if not is_point_in_box(safety_belt_center, person_box):
-                    safety_belt_detected = True
-                    break
-        
-        if not safety_belt_detected:
+        has_safety_belt = False
+        for safety_belt in safety_belt_boxs:
+            safety_belt_center = ((safety_belt[0] + safety_belt[2]) / 2,
+                                  (safety_belt[1] + safety_belt[3]) / 2)
+            if is_point_in_box(safety_belt_center, person_box):
+                has_safety_belt = True
+                break
+        if not has_safety_belt:
             no_safety_belt_num += 1
     
     return no_safety_belt_num
