@@ -466,7 +466,7 @@ def is_rtsp_url(url):
     return url.lower().startswith('rtsp://')
 
 
-def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None):
+def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None, skip_frame=None, alarm_cooldown=None, window_size=None, alarm_rate_thr=None):
     """
     YOLO 场景检测 - 流式处理，不退出，实时输出告警
     
@@ -476,6 +476,10 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
         scenario_ids: 场景检测ID列表
         callback: 回调函数，用于实时输出告警信息 callback(frame_info)
         detect_areas: 检测区域列表 [[x1,y1,x2,y2,x3,y3,x4,y4], ...]，为空则全域检测
+        skip_frame: 推理跳帧，None 时默认 3
+        alarm_cooldown: 告警冷却秒数，None 时默认 5.0
+        window_size: 时序告警滑动窗口，None 时默认 20
+        alarm_rate_thr: 告警率阈值，None 时默认 0.5
     
     Returns:
         dict: 最终检测结果
@@ -484,6 +488,11 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     from boxmot.trackers.tracker_zoo import create_tracker
     from boxmot.trackers import OcSort
     #from boxmot.trackers.ocsort.ocsort import OCSort
+
+    skip_frame = 3 if skip_frame is None else max(1, int(skip_frame))
+    alarm_cooldown = 5.0 if alarm_cooldown is None else float(alarm_cooldown)
+    window_size = 20 if window_size is None else max(1, int(window_size))
+    alarm_rate_thr = 0.5 if alarm_rate_thr is None else float(alarm_rate_thr)
 
     config = load_config()
     tracker_config = config.get('tracker', {})
@@ -503,17 +512,13 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     fps = cap.get(cv2.CAP_PROP_FPS)
     is_rtsp = is_rtsp_url(video_path)
     
-    skip_frame = 3
     frame_number = 0
     
     # 滑动窗口用于时序检测
     alarm_history = []
-    window_size = 20
-    alarm_rate_thr = 0.5
     
     # 告警冷却时间
     last_alarm_time = 0
-    alarm_cooldown = 5.0  # 告警冷却时间（秒）
     
     last_annotated_img = None
     total_detections = []
@@ -710,7 +715,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     }
 
 
-def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None, alarm_callback=None):
+def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None, alarm_callback=None, skip_frame=None, alarm_cooldown=None, window_size=None, alarm_rate_thr=None):
     """
     并行流式检测 - 实时输出告警，融合YOLO和VideoMAE告警
     
@@ -721,10 +726,21 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
         videomae_scenario_ids: VideoMAE行为识别ID列表
         callback: 回调函数 callback(frame_info)
         detect_areas: 检测区域列表 [[x1,y1,x2,y2,x3,y3,x4,y4], ...]，为空则全域检测
+        stop_event: 停止事件
+        alarm_callback: 融合告警回调 callback(alarm_dict)
+        skip_frame: 推理跳帧，None 时默认 3
+        alarm_cooldown: 告警冷却秒数，None 时默认 5.0
+        window_size: 时序告警滑动窗口，None 时默认 20
+        alarm_rate_thr: 告警率阈值，None 时默认 0.5
     
     Returns:
         dict: 综合检测结果
     """
+    skip_frame = 3 if skip_frame is None else max(1, int(skip_frame))
+    alarm_cooldown = 5.0 if alarm_cooldown is None else float(alarm_cooldown)
+    window_size = 20 if window_size is None else max(1, int(window_size))
+    alarm_rate_thr = 0.5 if alarm_rate_thr is None else float(alarm_rate_thr)
+
     result = {
         'has_alarm': False,
         'yolo_scenarios': {},
@@ -757,8 +773,10 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
     os.makedirs(alert_img_dir, exist_ok=True)
     
     def save_alarm_image(frame_obj, scenarios, behavior, frame_num, detections=None, alarm_counts=None):
-        """保存告警图片并记录日志"""
+        """保存告警图片并记录日志，返回 (img_path, saved, img_base64, ori_base64, merged_counts)"""
         img_base64 = None
+        ori_base64 = None
+        merged_alarm_counts = dict(alarm_counts) if alarm_counts else {}
         try:
             timestamp_str = time.strftime('%Y%m%d_%H%M%S')
             
@@ -775,13 +793,16 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
             img_path = os.path.join(alert_img_dir, img_filename)
             
             if frame_obj is not None:
+                # 原始帧（绘制前）编码，供回调 oriImg 使用
+                _, ori_buffer = cv2.imencode('.jpg', frame_obj)
+                ori_base64 = base64.b64encode(ori_buffer).decode('utf-8')
+
                 # 绘制告警框和统计面板
                 logo_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'resource', 'logo.png')
                 if not os.path.exists(logo_path):
                     logo_path = None
                 
                 # 如果有VideoMAE行为告警，添加到alarm_counts
-                merged_alarm_counts = dict(alarm_counts) if alarm_counts else {}
                 if behavior:
                     behavior_class = behavior.get('class', '')
                     # 映射行为类别到场景ID
@@ -812,16 +833,18 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
             log_msg = f"[告警] 帧={frame_num}, 场景={scenarios}, 行为={behavior.get('class') if behavior else 'None'}, 图片={img_path}"
             inner_logger.warning(log_msg)
             
-            return img_path, True, img_base64
+            return img_path, True, img_base64, ori_base64, merged_alarm_counts
             
         except Exception as e:
             inner_logger.error(f"保存告警图片失败: {e}")
-            return None, False, None
+            return None, False, None, None, merged_alarm_counts
     
     def alarm_monitor():
-        """告警监控线程 - 每5秒检查一次，融合保存告警"""
+        """告警监控线程 - 周期性检查，融合保存告警"""
         nonlocal alarm_state
-        check_interval = 5.0  # 检查间隔（秒）
+        # 冷却时间可配置，轮询间隔不超过冷却时间
+        cooldown = alarm_cooldown
+        check_interval = min(5.0, cooldown) if cooldown > 0 else 5.0
 
         while True:
             if stop_event is not None and stop_event.is_set():
@@ -853,7 +876,7 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                     inner_logger.info(f"监控线程: 告警检测 - has_yolo={has_yolo_alarm}, has_videomae={has_videomae_alarm}, frame_obj={frame_obj is not None}")
                     
                     # 保存告警图片
-                    img_path, saved, img_base64 = save_alarm_image(frame_obj, scenarios, behavior, frame_num, detections, alarm_counts)
+                    img_path, saved, img_base64, ori_base64, merged_counts = save_alarm_image(frame_obj, scenarios, behavior, frame_num, detections, alarm_counts)
                     
                     if saved and alarm_callback and img_base64:
                         alarm_callback({
@@ -862,6 +885,8 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                             'behavior': behavior,
                             'frame': frame_num,
                             'alarm_img': img_base64,
+                            'ori_img': ori_base64,
+                            'alarm_counts': merged_counts,
                             'timestamp': time.time()
                         })
                     
@@ -911,7 +936,11 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
             
             yolo_result = detect_video_yolo_stream(
                 video_path, yolo_model_path, yolo_scenario_ids, callback=yolo_callback, detect_areas=detect_areas,
-                stop_event=stop_event
+                stop_event=stop_event,
+                skip_frame=skip_frame,
+                alarm_cooldown=alarm_cooldown,
+                window_size=window_size,
+                alarm_rate_thr=alarm_rate_thr
             )
             if yolo_result:
                 with result_lock:

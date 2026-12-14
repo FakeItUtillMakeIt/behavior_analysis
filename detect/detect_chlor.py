@@ -93,7 +93,7 @@ def check_det_in_area(dets, area):
     return dets_in_area, ""
 
 
-def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None):
+def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None, skip_frame=None, alarm_cooldown=None):
     """
     氯碱场景流式检测
 
@@ -104,10 +104,15 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
         callback: 回调函数 callback(frame_info)
         detect_areas: 检测区域
         stop_event: 停止事件
+        skip_frame: 推理跳帧，None 时默认 3
+        alarm_cooldown: 告警冷却秒数，None 时默认 5.0
 
     Returns:
         dict: 最终检测结果
     """
+    skip_frame = 3 if skip_frame is None else max(1, int(skip_frame))
+    alarm_cooldown = 5.0 if alarm_cooldown is None else float(alarm_cooldown)
+
     chlor_model = YOLO(chlor_model_path)
 
     cap = cv2.VideoCapture(video_path)
@@ -119,7 +124,6 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
     fps = cap.get(cv2.CAP_PROP_FPS)
     is_rtsp = is_rtsp_url(video_path)
 
-    skip_frame = 3
     frame_number = 0
 
     total_detections = []
@@ -128,7 +132,6 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
 
     has_alarm = False
     last_alarm_time = 0
-    alarm_cooldown = 5.0
     last_annotated_img = None
 
     alert_img_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'alert_images')
@@ -206,6 +209,11 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
                 current_time = time.time()
                 if current_time - last_alarm_time >= alarm_cooldown:
                     last_alarm_time = current_time
+
+                    # 原始帧（绘制前）编码，供回调 oriImg 使用
+                    _, ori_buffer = cv2.imencode('.jpg', frame)
+                    ori_b64 = base64.b64encode(ori_buffer).decode('utf-8')
+
                     logo_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'resource', 'logo.png')
                     if not os.path.exists(logo_path):
                         logo_path = None
@@ -232,6 +240,7 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
                         'detection_count': len(all_dets),
                         'alarm_counts': scenario_results,
                         'image_base64': img_base64,
+                        'ori_img': ori_b64,
                         'frame_obj': alarm_img,
                         'detections': all_dets,
                         'timestamp': time.time()
