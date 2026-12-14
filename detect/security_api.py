@@ -24,6 +24,8 @@ import detect_image
 import detect_water
 from alarm_mapping import (
     ALGORITHM_CHLOR,
+    BEHAVIOR_REQUIRED_CLASSES,
+    BEHAVIOR_OBJECT_TO_SCENARIO,
     ENGINE_BEHAVIOR,
     ENGINE_CHLOR,
     ENGINE_WATER,
@@ -64,6 +66,98 @@ def get_config():
             if _config is None:
                 _config = get_security_config()
     return _config
+
+
+# 模型类别名缓存：{engine: {模型类别ID: 名称}}，用于 addUrl 能力校验
+_model_names_cache = {}
+_model_names_lock = threading.Lock()
+
+
+def _engine_model_path(engine):
+    """按引擎取模型路径"""
+    if engine == ENGINE_BEHAVIOR:
+        return detect_behavior.load_config().get("yolo_model")
+    if engine == ENGINE_CHLOR:
+        return detect_chlor.load_config().get("chlor_model")
+    if engine == ENGINE_WATER:
+        return detect_water.load_config().get("water_model")
+    return None
+
+
+def get_model_names(engine):
+    """
+    读取模型自带类别名（带缓存）
+
+    先用 torch.load 读 checkpoint 里的 names（快、不构建模型）；
+    失败时退回 YOLO(path).names。
+    """
+    cached = _model_names_cache.get(engine)
+    if cached is not None:
+        return cached
+
+    names = {}
+    path = _engine_model_path(engine)
+    if path and os.path.exists(path):
+        try:
+            import torch
+            ckpt = torch.load(path, map_location="cpu", weights_only=False)
+            model = ckpt.get("model") if isinstance(ckpt, dict) else None
+            raw = getattr(model, "names", None)
+            if raw:
+                names = {int(k): str(v) for k, v in raw.items()}
+        except Exception as e:
+            inner_logger.warning(f"读取模型类别名失败({path}): {e}")
+
+        if not names:
+            try:
+                from ultralytics import YOLO
+                names = {int(k): str(v) for k, v in YOLO(path).names.items()}
+            except Exception as e:
+                inner_logger.warning(f"加载模型读取类别名失败({path}): {e}")
+
+    with _model_names_lock:
+        _model_names_cache[engine] = names
+    return names
+
+
+def supported_scenario_ids(engine, names):
+    """
+    模型支持的内部场景 ID 集合
+
+    Returns:
+        set[int]，模型类别未知时返回 None（跳过校验）
+    """
+    values = {str(v).strip().lower() for v in (names or {}).values()}
+    if not values:
+        return None
+
+    if engine == ENGINE_BEHAVIOR:
+        return {sid for sid, required in BEHAVIOR_REQUIRED_CLASSES.items() if required & values}
+
+    if engine == ENGINE_CHLOR:
+        from scenarios_chlor import CHLOR_NAME_TO_SCENARIO
+        table = CHLOR_NAME_TO_SCENARIO
+    elif engine == ENGINE_WATER:
+        from scenarios_water import WATER_NAME_TO_SCENARIO
+        table = WATER_NAME_TO_SCENARIO
+    else:
+        return None
+    return {sid for name, sid in table.items() if name in values}
+
+
+def _raw_object_id_scenario(algorithm_code, raw_id):
+    """单个原始 objectClassId → 内部场景 ID；无法解析返回 None"""
+    try:
+        key = int(raw_id)
+    except (TypeError, ValueError):
+        return None
+    try:
+        code = int(algorithm_code)
+    except (TypeError, ValueError):
+        return None
+    if code == 0:
+        return BEHAVIOR_OBJECT_TO_SCENARIO.get(key)
+    return key  # 氯碱/水迹水汽：objectClassId 与场景 ID 一致
 
 
 def get_manager():
@@ -128,6 +222,20 @@ def build_task_spec(item):
                 return _bad(f"单图模式不支持该类别(objectClassId): {bad_raw}")
         # 未显式指定类别时，自动收敛到单图可判定的类别
         scenario_ids = supported or scenario_ids
+
+    # 模型能力校验：模型缺少某类时，显式请求该类别直接拒绝；
+    # objectClassId 留空则自动收敛到模型支持的类别
+    engine = algorithm_to_engine(algorithm_code)
+    supported = supported_scenario_ids(engine, get_model_names(engine))
+    if supported is not None:
+        if raw_object_ids:
+            raw_list = raw_object_ids if isinstance(raw_object_ids, (list, tuple)) else [raw_object_ids]
+            bad_raw = [raw for raw in raw_list if _raw_object_id_scenario(algorithm_code, raw) not in supported]
+            if bad_raw:
+                return _bad(f"当前模型不支持该类别(objectClassId): {bad_raw}")
+        else:
+            scenario_ids = [sid for sid in scenario_ids if sid in supported] or scenario_ids
+
 
     pol_points = item.get("polPoints") or []
     detect_areas = normalize_pol_points(pol_points)

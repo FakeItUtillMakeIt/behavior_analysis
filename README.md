@@ -308,3 +308,14 @@ docker run -p 10235:10235 behavior_analysis
 请求结晶(`objectClassId=0`)或软管(`3`)时计数恒为 0，不会报错，也不会误报。
 
 部署时换模型见上节"挂载宿主机目录"；`config/*.json` 里的 `class_thresholds` 按类别名写，换模型后仍然有效。
+
+### addUrl 的模型能力校验
+
+`addUrl` 会读取模型自带的类别名（首次读取后缓存，之后不再加载模型），据此校验请求的类别：
+
+- **显式请求模型没有的类别** → 该条 `success=false, "当前模型不支持该类别(objectClassId): [...]"`
+- **不传 `objectClassId`** → 自动收敛到模型实际支持的类别，不会因为缺类导致整条失败
+- 读取不到类别名（模型缺失/损坏）→ 跳过校验，交给预检/运行期报错
+
+例：当前行为模型类别为 `person/head/helmet/clothes_*/phone/smoking/down/safety_belt`（**没有 sleeping**），
+所以请求睡岗 `objectClassId:[4]` 会被直接拒绝；不传则自动不包含睡岗。

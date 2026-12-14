@@ -99,6 +99,21 @@ ALARM_CODE_PRIORITY = [103, 40, 39, 41, 42, 45, 52, 101, 102, 104, 105]
 # VideoMAE 场景 ID
 BEHAVIOR_VIDEOMAE_IDS = [10, 11]
 
+# 行为场景判定所需的模型类别（满足任一即可），用于换模型后的能力校验
+BEHAVIOR_REQUIRED_CLASSES = {
+    0: {"person"},                     # 人员入侵
+    1: {"head", "helmet"},             # 未戴安全帽
+    2: {"clothes_red", "clothes_gray", "clothes_yellow",
+        "clothes_blue", "clothes_similar", "clothes_reflective"},  # 未穿工装
+    3: {"phone"},                      # 打电话
+    4: {"smoking"},                    # 抽烟
+    5: {"down"},                       # 跌倒
+    6: {"safety_belt"},                # 未戴安全带
+    7: {"person"},                     # 聚集
+    8: {"sleeping"},                   # 睡岗
+    9: {"person"},                     # 离岗
+}
+
 # 单图模式不支持的内部场景 ID：
 #   8 睡岗 / 9 离岗 依赖岗位历史，10 攀爬 / 11 打架 依赖视频片段
 IMAGE_UNSUPPORTED_SCENARIO_IDS = {8, 9, 10, 11}
