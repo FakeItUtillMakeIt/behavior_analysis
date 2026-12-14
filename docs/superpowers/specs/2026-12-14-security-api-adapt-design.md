@@ -264,3 +264,14 @@ stopUrl → stop_event.set() → join → 注销
 - `stopUrl` 后线程退出、`queryUrl` 不再列出。
 - `modifyConfig` 改 `alarm_tiem_interval` 后告警间隔变化；重启后仍生效（持久化）。
 - 非法入参不 500：返回 `statusCode:0`。
+
+## 10. 单图检测（扩展，已确认）
+
+- 触发：`addUrl` 的 `streamUrl` 为空且 `image` 非空；`streamUrl` 非空时忽略 `image`（流优先）。
+- `image` 值：本地文件路径，或不带 `data:` 前缀的裸 base64；上限 10MB（按解码前字符串长度与解码后字节双重判断）。
+- 结果出口：与流式一致，走 `callBackUrl` 异步回调；`addUrl` 语义不变。
+- 支持的类别（`objectClassId` 口径）：
+  - `algorithmCode=0`：`0/1/2/3/9/10/13/14`（内部场景 `0/7/1/2/3/4/5/6`）；`4`(睡岗)、`5`(离岗) 依赖岗位历史，`6`(攀爬) 属 VideoMAE，单图不支持，请求时该条 `success=false`。
+  - `algorithmCode=5`：`0-3` 全支持；`algorithmCode=6`：`0-1` 全支持。
+- 任务生命周期：单次执行，跑完即从注册表移除（与本地 mp4 播完一致），`queryUrl` 仅在执行瞬间可见。
+- 实现：新增 `detect/detect_image.py`，复用 `scenarios_*` 判定函数与 `drawing_utils` 绘制；`TaskSpec` 增加 `image` 字段；`preflight` 在图片模式下校验可解码与大小，不做流探测。

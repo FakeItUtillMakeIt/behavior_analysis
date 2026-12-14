@@ -138,3 +138,29 @@
         180:水迹
         181:水汽
 
+
+单图检测（扩展）：
+    说明：addUrl 支持直接送一张图片做检测，不需要视频流。
+    新增字段：
+        "image": "IMAGE",//图片内容，支持两种形式：本地图片路径 / 不含 data: 前缀的 base64 字符串
+    规则：
+        - streamUrl 非空时优先按视频流处理，image 被忽略；
+        - streamUrl 为空且 image 非空时，按单图检测处理（任务执行一次即结束）；
+        - streamUrl 与 image 都为空 -> 该条 success=false，"缺少 streamUrl 或 image"；
+        - image 为 base64 时必须是不带 data:image/...;base64, 前缀的裸 base64；
+        - 图片内容不超过 10MB，超过则 success=false；
+        - 结果仍通过 callBackUrl 异步回调（字段同视频：oriImg / resultImg / statusCode / timestamp / commonParam / id）。
+    单图支持的类别：
+        - algorithmCode=0：objectClassId 0(入侵)、1(聚集)、2(未戴安全帽)、3(未穿工作服)、9(打电话)、10(抽烟)、13(摔倒)、14(未戴安全带)；不支持 4(睡岗)、5(离岗)、6(攀爬)（后三者依赖多帧/视频）；显式请求不支持的类别时该条 success=false，objectClassId 留空则自动只使用单图可判定的类别；
+        - algorithmCode=5：0~3 全部支持；
+        - algorithmCode=6：0、1 全部支持。
+    示例：
+        [{
+            "id": "img1",
+            "streamUrl": "",
+            "image": "/data/test.jpg",
+            "algorithmCode": 0,
+            "objectClassId": [0, 2],
+            "polPoints": [],
+            "callBackUrl": "http://IP:PORT/callback"
+        }]

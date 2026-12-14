@@ -31,6 +31,7 @@ class TaskSpec:
     is_hw_stream: bool = False
     common_param: dict = field(default_factory=dict)
     callback_url: str = ""
+    image: str = ""
 
 
 class _Task:

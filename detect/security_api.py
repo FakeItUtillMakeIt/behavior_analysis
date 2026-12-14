@@ -20,6 +20,7 @@ from flask import Blueprint, jsonify, request
 
 import detect_behavior
 import detect_chlor
+import detect_image
 import detect_water
 from alarm_mapping import (
     ALGORITHM_CHLOR,
@@ -28,6 +29,8 @@ from alarm_mapping import (
     ENGINE_WATER,
     algorithm_to_engine,
     build_engine_kwargs,
+    image_unsupported_ids,
+    image_unsupported_object_ids,
     normalize_pol_points,
     pick_alarm_code,
     split_behavior_ids,
@@ -96,20 +99,35 @@ def build_task_spec(item):
     task_id = str(task_id)
 
     stream_url = item.get("streamUrl")
-    if not stream_url or not str(stream_url).strip():
-        return _bad("缺少 streamUrl")
-    stream_url = str(stream_url)
+    stream_url = str(stream_url).strip() if stream_url else ""
+    image_value = item.get("image") or ""
+    image_value = str(image_value) if image_value else ""
+
+    if not stream_url and not image_value:
+        return _bad("缺少 streamUrl 或 image")
 
     algorithm_code = item.get("algorithmCode")
     engine = algorithm_to_engine(algorithm_code)
     if engine is None:
         return _bad(f"algorithmCode 不支持: {algorithm_code}")
 
-    scenario_ids, invalid = translate_object_class_ids(algorithm_code, item.get("objectClassId") or [])
+    raw_object_ids = item.get("objectClassId") or []
+    scenario_ids, invalid = translate_object_class_ids(algorithm_code, raw_object_ids)
     if invalid:
         return _bad(f"objectClassId 不支持: {invalid}")
     if not scenario_ids:
         return _bad("objectClassId 无可检测类别")
+
+    # 单图模式：streamUrl 为空且提供 image 时生效（流优先）
+    image_mode = not stream_url and bool(image_value)
+    if image_mode:
+        supported, _unsupported = image_unsupported_ids(algorithm_code, scenario_ids)
+        if raw_object_ids:
+            bad_raw = image_unsupported_object_ids(algorithm_code, raw_object_ids)
+            if bad_raw:
+                return _bad(f"单图模式不支持该类别(objectClassId): {bad_raw}")
+        # 未显式指定类别时，自动收敛到单图可判定的类别
+        scenario_ids = supported or scenario_ids
 
     pol_points = item.get("polPoints") or []
     detect_areas = normalize_pol_points(pol_points)
@@ -136,6 +154,7 @@ def build_task_spec(item):
         is_hw_stream=bool(item.get("isHwStream", False)),
         common_param=common_param,
         callback_url=callback_url,
+        image=image_value if image_mode else "",
     )
     return spec, ""
 
@@ -245,6 +264,12 @@ def _make_runner(config):
 
     def runner(spec, stop_event, on_alarm, on_frame):
         engine = algorithm_to_engine(spec.algorithm_code)
+
+        # 单图任务：执行一次即结束
+        if getattr(spec, "image", ""):
+            detect_image.run_single_image(spec, engine, on_alarm=on_alarm, on_frame=on_frame)
+            return
+
         kwargs = build_engine_kwargs(engine, config.snapshot())
 
         if engine == ENGINE_BEHAVIOR:
@@ -369,9 +394,14 @@ def create_task_manager(config=None):
     def alarm_handler(spec, alarm):
         _deliver_alarm(spec, alarm, cfg)
 
+    def preflight(spec):
+        if getattr(spec, "image", ""):
+            return detect_image.preflight_image(spec.image)
+        return _probe_stream(spec.stream_url)
+
     manager = TaskManager(
         runner=_make_runner(cfg),
-        preflight=lambda spec: _probe_stream(spec.stream_url),
+        preflight=preflight,
         max_concurrency=lambda: cfg.snapshot().get("pipeConcurrency", 16),
         alarm_handler=alarm_handler,
     )

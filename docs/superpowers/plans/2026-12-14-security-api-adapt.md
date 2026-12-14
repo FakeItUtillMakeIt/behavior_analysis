@@ -758,3 +758,23 @@ git commit -m "feat: 挂载安全接口蓝图并更新文档"
 - [ ] **Step 3: 旧接口回归** — 用 `config/xxx.json` 的 payload 打 `/AI/realtime_analysis/v1/detect_stream`，响应字段与改动前一致（`statusCode:0`, `result.video`）。
 - [ ] **Step 4: 差异统计** — `git diff --stat fuse`，确认旧接口相关代码改动只限 `detect_behavior.py`/`detect_chlor.py` 的新增参数与 `ori_img`。
 - [ ] **Step 5: 提交** — `git commit -am "chore: 适配自检修复"`（无改动则跳过）。
+
+
+---
+
+### Task 9: 单图检测扩展（新增需求）
+
+**Files:**
+- Create: `detect/detect_image.py`
+- Modify: `detect/alarm_mapping.py`（`IMAGE_UNSUPPORTED_SCENARIO_IDS`、`image_unsupported_ids`、`image_unsupported_object_ids`）
+- Modify: `detect/task_manager.py`（`TaskSpec.image`）
+- Modify: `detect/security_api.py`（`build_task_spec` 图片模式、`preflight`、`runner` 单次分支）
+- Modify: `adapt.md`、`README.md`、设计文档 §10
+- Test: `tests/test_detect_image.py`、`tests/test_security_api.py`
+
+**契约：** `streamUrl` 为空且 `image` 非空 → 单图；`streamUrl` 优先；裸 base64（无 `data:` 前缀），≤10MB；结果走回调；行为 `8/9/10/11` 不支持。
+
+- [x] 测试先行：`decode_image` 形态、超限、`evaluate_frame` 三引擎、区域过滤、API 层图片模式
+- [x] 实现：解码 → 推理 → 判定 → 画图 → 回调 → 任务结束
+- [x] 验证：`pytest tests/ -q` → 74 passed；实机用 `/tmp/panpa_frame.jpg` 与 base64 各跑一次，回调 `statusCode=103` 且 ori/result 两张图落盘
+- [x] 提交

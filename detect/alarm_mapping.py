@@ -99,6 +99,10 @@ ALARM_CODE_PRIORITY = [103, 40, 39, 41, 42, 45, 52, 101, 102, 104, 105]
 # VideoMAE 场景 ID
 BEHAVIOR_VIDEOMAE_IDS = [10, 11]
 
+# 单图模式不支持的内部场景 ID：
+#   8 睡岗 / 9 离岗 依赖岗位历史，10 攀爬 / 11 打架 依赖视频片段
+IMAGE_UNSUPPORTED_SCENARIO_IDS = {8, 9, 10, 11}
+
 
 def algorithm_to_engine(algorithm_code):
     """algorithmCode 转引擎名，不支持返回 None"""
@@ -197,6 +201,44 @@ def normalize_pol_points(pol_points):
         if poly:
             areas.append(poly)
     return areas
+
+
+def image_unsupported_ids(algorithm_code, scenario_ids):
+    """
+    过滤单图模式不支持的场景
+
+    Returns:
+        (支持的场景 ID 列表, 不支持的场景 ID 列表)
+    """
+    engine = algorithm_to_engine(algorithm_code)
+    if engine != ENGINE_BEHAVIOR:
+        return list(scenario_ids), []
+    supported = [sid for sid in scenario_ids if sid not in IMAGE_UNSUPPORTED_SCENARIO_IDS]
+    unsupported = [sid for sid in scenario_ids if sid in IMAGE_UNSUPPORTED_SCENARIO_IDS]
+    return supported, unsupported
+
+
+def image_unsupported_object_ids(algorithm_code, object_class_ids):
+    """单图模式下不受支持的原始 objectClassId 列表（用于错误提示）"""
+    try:
+        mapping = _OBJECT_TO_SCENARIO.get(int(algorithm_code), {})
+    except (TypeError, ValueError):
+        return []
+
+    if object_class_ids is None:
+        return []
+    if not isinstance(object_class_ids, (list, tuple)):
+        object_class_ids = [object_class_ids]
+
+    bad = []
+    for raw in object_class_ids:
+        try:
+            scenario_id = mapping.get(int(raw))
+        except (TypeError, ValueError):
+            continue
+        if scenario_id in IMAGE_UNSUPPORTED_SCENARIO_IDS:
+            bad.append(raw)
+    return bad
 
 
 def split_behavior_ids(scenario_ids):

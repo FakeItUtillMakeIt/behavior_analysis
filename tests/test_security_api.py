@@ -273,3 +273,65 @@ def test_get_manager_is_singleton_under_threads(monkeypatch):
     for t in threads:
         t.join()
     assert len(calls) == 1
+
+
+# ==================== 单图模式 ====================
+
+def test_add_url_image_path_when_stream_url_empty(client, tmp_path):
+    import cv2
+    import numpy as np
+    p = tmp_path / "a.jpg"
+    ok, buf = cv2.imencode(".jpg", np.zeros((48, 64, 3), dtype=np.uint8))
+    p.write_bytes(buf.tobytes())
+
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "img1", "streamUrl": "", "image": str(p), "algorithmCode": 0,
+         "objectClassId": [0, 2], "callBackUrl": "http://cb"},
+    ]).get_json()
+    assert body["resultData"][0]["success"] is True
+    spec = security_api._manager.added[-1]
+    assert spec.image == str(p)
+    assert spec.stream_url == ""
+    assert spec.scenario_ids == [0, 1]
+
+
+def test_add_url_stream_url_wins_over_image(client):
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "both1", "streamUrl": "rtsp://x", "image": "whatever",
+         "algorithmCode": 0, "objectClassId": [0]},
+    ]).get_json()
+    assert body["resultData"][0]["success"] is True
+    spec = security_api._manager.added[-1]
+    assert spec.stream_url == "rtsp://x"
+
+
+def test_add_url_image_mode_rejects_video_only_class(client):
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "img2", "streamUrl": "", "image": "/tmp/a.jpg", "algorithmCode": 0,
+         "objectClassId": [4]},  # 4 = 睡岗，单图不支持
+    ]).get_json()
+    assert body["resultData"][0]["success"] is False
+    assert "单图" in body["resultData"][0]["idMessage"]
+    assert "4" in body["resultData"][0]["idMessage"]
+
+
+def test_add_url_requires_stream_or_image(client):
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "none1", "streamUrl": "", "algorithmCode": 0, "objectClassId": [0]},
+    ]).get_json()
+    assert body["resultData"][0]["success"] is False
+    assert "缺少 streamUrl 或 image" in body["resultData"][0]["idMessage"]
+
+
+def test_add_url_image_mode_empty_object_class_uses_supported_subset(client, tmp_path):
+    import cv2
+    import numpy as np
+    p = tmp_path / "b.jpg"
+    ok, buf = cv2.imencode(".jpg", np.zeros((48, 64, 3), dtype=np.uint8))
+    p.write_bytes(buf.tobytes())
+
+    body = client.post("/AI/video/security/addUrl", json=[
+        {"id": "imgall", "streamUrl": "", "image": str(p), "algorithmCode": 0},
+    ]).get_json()
+    assert body["resultData"][0]["success"] is True
+    assert security_api._manager.added[-1].scenario_ids == [0, 7, 1, 2, 3, 4, 5, 6]

@@ -235,3 +235,25 @@ docker run -p 10235:10235 behavior_analysis
 | `pull_skip_frame` / `area_threshold` / `is_area_filtering` | 仅存取回显 | 本期不驱动检测行为 |
 
 说明：`alarm_tiem_interval` 对行为算法的融合告警与 VideoMAE 告警均生效（同一冷却值）。
+
+### 单图检测（addUrl 扩展）
+
+`streamUrl` 为空、`image` 非空时按单图处理；`streamUrl` 非空则忽略 `image`（流优先）。
+
+```json
+[{
+  "id": "img1",
+  "streamUrl": "",
+  "image": "/data/test.jpg",
+  "algorithmCode": 0,
+  "objectClassId": [0, 2],
+  "polPoints": [],
+  "callBackUrl": "http://127.0.0.1:5001/cb"
+}]
+```
+
+- `image`：本地图片路径，或**不带** `data:image/...;base64,` 前缀的裸 base64；上限 10MB
+- 结果仍走 `callBackUrl` 异步回调（`oriImg` / `resultImg` / `statusCode`）
+- 支持：行为 `0/1/2/3/9/10/13/14`（空则不传自动收敛）、氯碱 `0-3`、水迹水汽 `0-1`
+- 不支持：`4` 睡岗、`5` 离岗（需岗位历史）、`6` 攀爬（VideoMAE 需视频）；显式请求返回 `success=false`
+- 任务执行一次即结束，`queryUrl` 只在执行瞬间可见
