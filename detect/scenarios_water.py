@@ -1,0 +1,137 @@
+"""
+水迹水汽场景检测
+
+algorithmCode=6：0 水迹、1 水汽。
+"""
+from logger import inner_logger as logger
+
+
+# 配置阈值
+_water_thresh = 0.5
+_steam_thresh = 0.5
+
+
+def load_scenario_config(config=None):
+    """加载水迹水汽场景检测配置"""
+    global _water_thresh, _steam_thresh
+
+    if config:
+        _water_thresh = config.get('water_thresh', 0.5)
+        _steam_thresh = config.get('steam_thresh', 0.5)
+
+
+# 类别ID常量
+WATER_TRACE = 0
+STEAM = 1
+
+WATER_ALARM_NAMES = {
+    WATER_TRACE: "水迹",
+    STEAM: "水汽",
+}
+
+# 每个场景对应的YOLO检测类别ID（与场景ID一致）
+SCENARIO_TO_CLASS = {
+    WATER_TRACE: 0,
+    STEAM: 1,
+}
+
+# 每个场景的置信度阈值
+SCENARIO_THRESHOLDS = {
+    WATER_TRACE: 0.5,
+    STEAM: 0.5,
+}
+
+WATER_SCENARIO_IDS = [0, 1]
+
+
+def check_water(all_dets):
+    """水迹检测"""
+    logger.debug("check water")
+    count = 0
+    for det in all_dets:
+        if len(det) < 6:
+            continue
+        cls = int(det[5])
+        conf = float(det[4])
+        if cls == WATER_TRACE and conf >= _water_thresh:
+            count += 1
+    return count
+
+
+def check_steam(all_dets):
+    """水汽检测"""
+    logger.debug("check steam")
+    count = 0
+    for det in all_dets:
+        if len(det) < 6:
+            continue
+        cls = int(det[5])
+        conf = float(det[4])
+        if cls == STEAM and conf >= _steam_thresh:
+            count += 1
+    return count
+
+
+# 告警映射
+WATER_ALARM_MAP = {
+    WATER_TRACE: check_water,
+    STEAM: check_steam,
+}
+
+
+def get_threshold(scenario_id):
+    """获取场景对应的置信度阈值"""
+    if scenario_id == WATER_TRACE:
+        return _water_thresh
+    elif scenario_id == STEAM:
+        return _steam_thresh
+    return 0.5
+
+
+def run_water_scenario_checks(all_dets, scenario_ids):
+    """
+    执行水迹水汽场景检测
+
+    Args:
+        all_dets: 所有检测结果，每个格式为 [x1, y1, x2, y2, conf, cls]
+        scenario_ids: 要执行的场景ID列表
+
+    Returns:
+        dict: 检测结果 {scenario_id: count}
+    """
+    results = {}
+    for scenario_id in scenario_ids:
+        if scenario_id in WATER_ALARM_MAP:
+            check_func = WATER_ALARM_MAP[scenario_id]
+            try:
+                count = check_func(all_dets)
+                results[scenario_id] = count
+                if count > 0:
+                    logger.warning(f"水迹水汽告警: {WATER_ALARM_NAMES.get(scenario_id, 'unknown')} (id={scenario_id}), count={count}")
+                else:
+                    logger.debug(f"Water scenario {scenario_id} ({WATER_ALARM_NAMES.get(scenario_id, 'unknown')}): {count}")
+            except Exception as e:
+                logger.error(f"Water scenario {scenario_id} check error: {e}")
+                results[scenario_id] = 0
+        else:
+            logger.warning(f"Unknown water scenario ID: {scenario_id}")
+            results[scenario_id] = 0
+    return results
+
+
+def get_water_alarm_summary(results):
+    """
+    获取水迹水汽告警摘要
+
+    Args:
+        results: 检测结果字典
+
+    Returns:
+        dict: 告警摘要 {scenario_name: count}
+    """
+    summary = {}
+    for scenario_id, count in results.items():
+        if count > 0:
+            name = WATER_ALARM_NAMES.get(scenario_id, f"water_scenario_{scenario_id}")
+            summary[name] = count
+    return summary

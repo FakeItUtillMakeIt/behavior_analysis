@@ -1,0 +1,3 @@
+{
+    "water_model":"./models/yolo/water_steam.pt"
+}
