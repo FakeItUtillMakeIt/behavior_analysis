@@ -49,3 +49,5 @@ __pycache__/
 alert_images/
 
 logs/
+
+.omo/

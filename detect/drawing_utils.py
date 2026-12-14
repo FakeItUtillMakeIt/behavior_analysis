@@ -540,7 +540,7 @@ def draw_water_alarm_frame(frame, detections, alarm_scenarios, alarm_counts, log
         result_img = Image.fromarray(cv2.cvtColor(result_img, cv2.COLOR_BGR2RGB))
 
     className = ["water", "steam"]
-    colors = [(0, 0, 255), (128, 128, 128)]
+    colors = [(0, 0, 255), (0, 0, 255)]
 
     draw = ImageDraw.Draw(result_img)
     for det in detections:
