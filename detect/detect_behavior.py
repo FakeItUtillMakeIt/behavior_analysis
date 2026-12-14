@@ -466,7 +466,7 @@ def is_rtsp_url(url):
     return url.lower().startswith('rtsp://')
 
 
-def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None, skip_frame=None, alarm_cooldown=None, window_size=None, alarm_rate_thr=None):
+def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None, skip_frame=None, alarm_cooldown=None, window_size=None, alarm_rate_thr=None, frame_hook=None):
     """
     YOLO 场景检测 - 流式处理，不退出，实时输出告警
     
@@ -480,6 +480,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
         alarm_cooldown: 告警冷却秒数，None 时默认 5.0
         window_size: 时序告警滑动窗口，None 时默认 20
         alarm_rate_thr: 告警率阈值，None 时默认 0.5
+        frame_hook: 每读取一帧调用一次的无参回调（用于 fps 统计）
     
     Returns:
         dict: 最终检测结果
@@ -542,6 +543,9 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
                 continue
             else:
                 break
+        
+        if frame_hook is not None:
+            frame_hook()
         
         if frame_number % skip_frame == 0:
             results = yolo_model.predict(frame, device="0" if torch.cuda.is_available() else "cpu", verbose=False)
@@ -715,7 +719,7 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     }
 
 
-def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None, alarm_callback=None, skip_frame=None, alarm_cooldown=None, window_size=None, alarm_rate_thr=None):
+def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids, videomae_scenario_ids, callback=None, detect_areas=None, stop_event=None, alarm_callback=None, skip_frame=None, alarm_cooldown=None, window_size=None, alarm_rate_thr=None, frame_hook=None):
     """
     并行流式检测 - 实时输出告警，融合YOLO和VideoMAE告警
     
@@ -732,6 +736,7 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
         alarm_cooldown: 告警冷却秒数，None 时默认 5.0
         window_size: 时序告警滑动窗口，None 时默认 20
         alarm_rate_thr: 告警率阈值，None 时默认 0.5
+        frame_hook: 每读取一帧调用一次的无参回调（用于 fps 统计）
     
     Returns:
         dict: 综合检测结果
@@ -940,7 +945,8 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                 skip_frame=skip_frame,
                 alarm_cooldown=alarm_cooldown,
                 window_size=window_size,
-                alarm_rate_thr=alarm_rate_thr
+                alarm_rate_thr=alarm_rate_thr,
+                frame_hook=frame_hook
             )
             if yolo_result:
                 with result_lock:

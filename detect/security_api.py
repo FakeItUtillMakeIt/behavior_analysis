@@ -1,0 +1,371 @@
+"""
+安全视频分析接口（adapt.md 契约）
+
+路由前缀 /AI/video/security，与旧接口 /AI/realtime_analysis/v1/* 并存。
+一个 id 对应一个算法任务；algorithmCode 分派行为 / 氯碱 / 水迹水汽。
+"""
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import time
+
+import cv2
+import numpy as np
+import requests
+from flask import Blueprint, jsonify, request
+
+import detect_behavior
+import detect_chlor
+import detect_water
+from alarm_mapping import (
+    ALGORITHM_CHLOR,
+    ENGINE_BEHAVIOR,
+    ENGINE_CHLOR,
+    ENGINE_WATER,
+    algorithm_to_engine,
+    build_engine_kwargs,
+    normalize_pol_points,
+    pick_alarm_code,
+    split_behavior_ids,
+    translate_object_class_ids,
+)
+from logger import inner_logger, outter_logger
+from security_config import get_security_config
+from task_manager import TaskManager, TaskSpec
+
+security_bp = Blueprint("security", __name__, url_prefix="/AI/video/security")
+
+# 惰性初始化（测试可直接替换）
+_manager = None
+_config = None
+
+# 视频流探测超时（秒）
+STREAM_PROBE_TIMEOUT = 3.0
+
+
+def get_config():
+    global _config
+    if _config is None:
+        _config = get_security_config()
+    return _config
+
+
+def get_manager():
+    global _manager
+    if _manager is None:
+        _manager = create_task_manager(get_config())
+    return _manager
+
+
+# ==================== 纯函数层 ====================
+
+def _bad(reason):
+    """构建失败结果"""
+    return None, reason
+
+
+def build_task_spec(item):
+    """
+    把 addUrl 的单项入参校验并归一化成 TaskSpec
+
+    Returns:
+        (TaskSpec | None, 中文原因)
+    """
+    if not isinstance(item, dict):
+        return _bad("任务项必须是对象")
+
+    task_id = item.get("id")
+    if task_id is None or str(task_id).strip() == "":
+        return _bad("缺少 id")
+    task_id = str(task_id)
+
+    stream_url = item.get("streamUrl")
+    if not stream_url or not str(stream_url).strip():
+        return _bad("缺少 streamUrl")
+    stream_url = str(stream_url)
+
+    algorithm_code = item.get("algorithmCode")
+    engine = algorithm_to_engine(algorithm_code)
+    if engine is None:
+        return _bad(f"algorithmCode 不支持: {algorithm_code}")
+
+    scenario_ids, invalid = translate_object_class_ids(algorithm_code, item.get("objectClassId") or [])
+    if invalid:
+        return _bad(f"objectClassId 不支持: {invalid}")
+    if not scenario_ids:
+        return _bad("objectClassId 无可检测类别")
+
+    pol_points = item.get("polPoints") or []
+    detect_areas = normalize_pol_points(pol_points)
+
+    callback_url = item.get("callBackUrl") or ""
+    if callback_url:
+        callback_url = str(callback_url)
+        if not (callback_url.startswith("http://") or callback_url.startswith("https://")):
+            return _bad("callBackUrl 必须是 http:// 或 https:// 开头")
+
+    common_param = item.get("commonParam")
+    if not isinstance(common_param, dict):
+        common_param = {}
+
+    spec = TaskSpec(
+        task_id=task_id,
+        stream_url=stream_url,
+        algorithm_code=int(algorithm_code),
+        scenario_ids=scenario_ids,
+        detect_areas=detect_areas,
+        pol_points=pol_points,
+        do_push_stream=bool(item.get("doPushStream", False)),
+        push_stream_url=str(item.get("pushStreamUrl") or ""),
+        is_hw_stream=bool(item.get("isHwStream", False)),
+        common_param=common_param,
+        callback_url=callback_url,
+    )
+    return spec, ""
+
+
+def build_callback_payload(spec, alarm, engine):
+    """
+    组装回调 payload
+
+    Returns:
+        dict，或 None（无告警码，不推送）
+    """
+    if not isinstance(alarm, dict):
+        return None
+
+    counts = alarm.get("alarm_counts") or {}
+    status_code = pick_alarm_code(engine, counts)
+    if status_code is None:
+        return None
+
+    common_param = spec.common_param if isinstance(spec.common_param, dict) else {}
+
+    return {
+        "commonParam": common_param,
+        "id": spec.task_id,
+        "oriImg": alarm.get("ori_img") or "",
+        "resultImg": alarm.get("alarm_img") or alarm.get("image_base64") or "",
+        "statusCode": status_code,
+        "timestamp": int(time.time()),
+    }
+
+
+def resize_image_b64(image_b64, width, height):
+    """把 base64 jpg 缩放到指定尺寸；解码失败原样返回"""
+    if not image_b64:
+        return image_b64
+    try:
+        raw = np.frombuffer(base64.b64decode(image_b64), dtype=np.uint8)
+        img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        if img is None:
+            return image_b64
+        resized = cv2.resize(img, (int(width), int(height)))
+        ok, buf = cv2.imencode(".jpg", resized)
+        if not ok:
+            return image_b64
+        return base64.b64encode(buf).decode("utf-8")
+    except Exception as e:
+        inner_logger.warning(f"告警图片缩放失败: {e}")
+        return image_b64
+
+
+def apply_debug_mode(snapshot):
+    """按配置开关调试日志"""
+    is_debug = bool((snapshot or {}).get("is_debug_mode", False))
+    inner_logger.setLevel(logging.DEBUG if is_debug else logging.INFO)
+
+
+# ==================== 真实 runner / preflight ====================
+
+def _probe_stream(stream_url):
+    """探测视频流能否打开（本地文件先判存在）"""
+    is_rtsp = stream_url.lower().startswith(("rtsp://", "rtmp://", "http://", "https://"))
+    if not is_rtsp and not os.path.exists(stream_url):
+        return False, f"视频文件不存在: {stream_url}"
+
+    deadline = time.time() + STREAM_PROBE_TIMEOUT
+    cap = cv2.VideoCapture(stream_url)
+    try:
+        while time.time() < deadline:
+            if cap.isOpened():
+                return True, ""
+            time.sleep(0.1)
+        return False, "视频流打开失败"
+    finally:
+        cap.release()
+
+
+def _make_runner(config):
+    """构建真实 runner：按 algorithmCode 调引擎"""
+
+    def runner(spec, stop_event, on_alarm, on_frame):
+        engine = algorithm_to_engine(spec.algorithm_code)
+        kwargs = build_engine_kwargs(engine, config.snapshot())
+
+        if engine == ENGINE_BEHAVIOR:
+            yolo_ids, videomae_ids = split_behavior_ids(spec.scenario_ids)
+            detect_behavior.detect_video_combined_stream(
+                spec.stream_url,
+                detect_behavior.load_config().get("yolo_model"),
+                yolo_ids,
+                videomae_ids,
+                detect_areas=spec.detect_areas,
+                stop_event=stop_event,
+                alarm_callback=on_alarm,
+                frame_hook=on_frame,
+                **kwargs
+            )
+        elif engine == ENGINE_CHLOR:
+            detect_chlor.detect_video_chlor_stream(
+                spec.stream_url,
+                detect_chlor.load_config().get("chlor_model"),
+                spec.scenario_ids,
+                callback=on_alarm,
+                detect_areas=spec.detect_areas,
+                stop_event=stop_event,
+                frame_hook=on_frame,
+                **kwargs
+            )
+        elif engine == ENGINE_WATER:
+            detect_water.detect_video_water_stream(
+                spec.stream_url,
+                detect_water.load_config().get("water_model"),
+                spec.scenario_ids,
+                callback=on_alarm,
+                detect_areas=spec.detect_areas,
+                stop_event=stop_event,
+                frame_hook=on_frame,
+                **kwargs
+            )
+        else:
+            inner_logger.error(f"任务 {spec.task_id} 算法不支持: {spec.algorithm_code}")
+
+    return runner
+
+
+def _deliver_alarm(spec, alarm, config):
+    """把引擎告警转成契约回调并 POST 出去"""
+    if not spec.callback_url:
+        return
+
+    engine = algorithm_to_engine(spec.algorithm_code)
+    payload = build_callback_payload(spec, alarm, engine)
+    if payload is None:
+        # 无告警码（例如打架）：不推送
+        return
+
+    snapshot = config.snapshot()
+    if payload["resultImg"]:
+        payload["resultImg"] = resize_image_b64(
+            payload["resultImg"], snapshot.get("pushFrameW", 1920), snapshot.get("pushFrameH", 1080)
+        )
+
+    try:
+        resp = requests.post(spec.callback_url, json=payload, timeout=5)
+        if resp.status_code != 200:
+            inner_logger.warning(f"告警回调失败: id={spec.task_id}, status={resp.status_code}, body={resp.text[:200]}")
+    except requests.RequestException as e:
+        inner_logger.error(f"告警回调异常: id={spec.task_id}, error={e}")
+
+
+def create_task_manager(config=None):
+    """构建带真实 runner / preflight / 告警投递的任务管理器"""
+    cfg = config or get_config()
+
+    def alarm_handler(spec, alarm):
+        _deliver_alarm(spec, alarm, cfg)
+
+    manager = TaskManager(
+        runner=_make_runner(cfg),
+        preflight=lambda spec: _probe_stream(spec.stream_url),
+        max_concurrency=int(cfg.snapshot().get("pipeConcurrency", 16)),
+        alarm_handler=alarm_handler,
+    )
+    apply_debug_mode(cfg.snapshot())
+    return manager
+
+
+# ==================== 路由 ====================
+
+def _bad_request(message, **extra):
+    body = {"message": message, "statusCode": 0}
+    body.update(extra)
+    return jsonify(body), 400
+
+
+@security_bp.route("/addUrl", methods=["POST"])
+def add_url():
+    """批量添加视频分析任务"""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, list) or not payload:
+        return _bad_request("请求参数错误", resultData=[])
+
+    manager = get_manager()
+    results = []
+    for item in payload:
+        spec, reason = build_task_spec(item)
+        if spec is None:
+            results.append({"id": (item or {}).get("id", "") if isinstance(item, dict) else "", "idMessage": reason, "success": False})
+            continue
+        ok, message = manager.add(spec)
+        results.append({"id": spec.task_id, "idMessage": message, "success": bool(ok)})
+
+    return jsonify({"message": "请求成功", "resultData": results, "statusCode": 1}), 200
+
+
+@security_bp.route("/stopUrl", methods=["POST"])
+def stop_url():
+    """批量停止任务"""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, list) or not payload:
+        return _bad_request("请求参数错误", resultData=[])
+
+    manager = get_manager()
+    results = []
+    for item in payload:
+        task_id = (item or {}).get("id") if isinstance(item, dict) else None
+        if task_id is None or str(task_id).strip() == "":
+            results.append({"id": "", "idMessage": "缺少 id", "success": False})
+            continue
+        ok, message = manager.stop(str(task_id))
+        results.append({"id": str(task_id), "idMessage": message, "success": bool(ok)})
+
+    return jsonify({"message": "请求成功", "resultData": results, "statusCode": 1}), 200
+
+
+@security_bp.route("/heart", methods=["GET", "POST"])
+def heart():
+    """心跳"""
+    return jsonify({"message": "请求成功", "statusCode": 1}), 200
+
+
+@security_bp.route("/queryUrl", methods=["GET", "POST"])
+def query_url():
+    """查询运行中的任务"""
+    return jsonify({"msg": "请求成功", "statusCode": 1, "resultData": get_manager().query()}), 200
+
+
+@security_bp.route("/queryConfig", methods=["GET", "POST"])
+def query_config():
+    """查询运行配置"""
+    return jsonify({"message": "请求成功", "statusCode": 1, "resultData": get_config().snapshot()}), 200
+
+
+@security_bp.route("/modifyConfig", methods=["POST"])
+def modify_config():
+    """修改运行配置（部分更新）"""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not payload:
+        return _bad_request("请求参数错误")
+
+    config = get_config()
+    ok, reason = config.update(payload)
+    if not ok:
+        outter_logger.warning(f"修改配置失败: {reason}")
+        return _bad_request(reason)
+
+    apply_debug_mode(config.snapshot())
+    return jsonify({"message": "请求成功", "statusCode": 1}), 200

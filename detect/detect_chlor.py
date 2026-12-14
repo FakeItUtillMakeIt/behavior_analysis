@@ -93,7 +93,7 @@ def check_det_in_area(dets, area):
     return dets_in_area, ""
 
 
-def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None, skip_frame=None, alarm_cooldown=None):
+def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callback=None, detect_areas=None, stop_event=None, skip_frame=None, alarm_cooldown=None, frame_hook=None):
     """
     氯碱场景流式检测
 
@@ -106,6 +106,7 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
         stop_event: 停止事件
         skip_frame: 推理跳帧，None 时默认 3
         alarm_cooldown: 告警冷却秒数，None 时默认 5.0
+        frame_hook: 每读取一帧调用一次的无参回调（用于 fps 统计）
 
     Returns:
         dict: 最终检测结果
@@ -154,6 +155,9 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
                 continue
             else:
                 break
+
+        if frame_hook is not None:
+            frame_hook()
 
         if frame_number % skip_frame == 0:
             results = chlor_model.predict(frame, device="0" if torch.cuda.is_available() else "cpu", verbose=False)
