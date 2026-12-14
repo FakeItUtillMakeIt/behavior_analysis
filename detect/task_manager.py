@@ -49,18 +49,20 @@ class _Task:
 class TaskManager:
     """任务注册表：add / stop / query"""
 
-    def __init__(self, runner, preflight=None, max_concurrency=16, clock=time.time):
+    def __init__(self, runner, preflight=None, max_concurrency=16, clock=time.time, alarm_handler=None):
         """
         Args:
             runner: runner(spec, stop_event, on_alarm, on_frame)，阻塞直到 stop_event 置位
             preflight: preflight(spec) -> (ok, 中文原因)，默认恒真
             max_concurrency: 最大并发任务数（按 id）
             clock: 时间源，默认 time.time
+            alarm_handler: alarm_handler(spec, alarm)，任务告警出口
         """
         self._runner = runner
         self._preflight = preflight or (lambda spec: (True, ""))
         self._max_concurrency = max(1, int(max_concurrency))
         self._clock = clock
+        self._alarm_handler = alarm_handler
         self._tasks = {}
         self._lock = threading.Lock()
 
@@ -99,9 +101,13 @@ class TaskManager:
                 inner_logger.info(f"任务 {spec.task_id} 已退出，剩余任务数: {len(self._tasks)}")
 
     def _on_alarm(self, task, alarm):
-        """告警回调：交由 runner 注入的 on_alarm 处理（此处保留扩展点）"""
-        # runner 已经在内部直接投递回调；这里仅统计一帧，避免重复投递
-        pass
+        """告警回调：转交注入的 alarm_handler"""
+        if self._alarm_handler is None:
+            return
+        try:
+            self._alarm_handler(task.spec, alarm)
+        except Exception as e:
+            inner_logger.error(f"任务 {task.spec.task_id} 告警处理异常: {e}")
 
     def _fps(self, task):
         with self._lock:

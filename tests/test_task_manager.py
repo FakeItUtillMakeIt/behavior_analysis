@@ -68,3 +68,21 @@ def test_stop_unknown_id():
     tm = TaskManager(runner=blocking_runner, max_concurrency=4)
     ok, msg = tm.stop("nope")
     assert ok is False and "nope" in msg
+
+
+def test_alarm_handler_receives_alarms():
+    received = []
+
+    def alarm_runner(spec, stop_event, on_alarm, on_frame):
+        on_alarm({"alarm": 1})
+        stop_event.wait(1)
+
+    tm = TaskManager(
+        runner=alarm_runner,
+        alarm_handler=lambda spec, alarm: received.append((spec.task_id, alarm)),
+        max_concurrency=4,
+    )
+    tm.add(make_spec())
+    time.sleep(0.05)
+    assert received == [("t1", {"alarm": 1})]
+    tm.shutdown_all()
