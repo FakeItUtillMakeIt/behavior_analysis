@@ -10,9 +10,11 @@ import threading
 import requests
 from urllib.parse import urlparse
 from logger import outter_logger, inner_logger
+from security_api import security_bp
 
 
 app = Flask(__name__)
+app.register_blueprint(security_bp)
 
 # 加载配置
 behavior_config = detect_behavior.load_config()

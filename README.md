@@ -84,7 +84,7 @@ bash start_service.sh
 
 ## API 接口
 
-### POST `/AI/behavior_analysis/v1/detect`
+### POST `/AI/realtime_analysis/v1/detect`
 
 统一检测接口（仅支持视频输入）
 
@@ -135,11 +135,11 @@ bash start_service.sh
 }
 ```
 
-### POST `/AI/behavior_analysis/v1/detect_stream`
+### POST `/AI/realtime_analysis/v1/detect_stream`
 
 SSE 流式检测接口，实时推送告警
 
-### GET `/AI/behavior_analysis/v1/scenarios`
+### GET `/AI/realtime_analysis/v1/scenarios`
 
 获取支持的场景列表
 
@@ -178,3 +178,46 @@ SSE 流式检测接口，实时推送告警
 docker build -t behavior_analysis .
 docker run -p 10235:10235 behavior_analysis
 ```
+
+## 安全视频分析接口（`/AI/video/security`）
+
+对接 adapt.md 契约，与旧接口 `AI/realtime_analysis/v1/*` 并存。**一个 `id` 只对应一个算法任务**，同一条流跑多个算法请用多个 `id`。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/AI/video/security/addUrl` | 批量添加任务（`id/streamUrl/algorithmCode/polPoints/objectClassId/callBackUrl/commonParam`） |
+| POST | `/AI/video/security/stopUrl` | 批量停止任务（`[{"id": "..."}]`） |
+| GET/POST | `/AI/video/security/heart` | 心跳 |
+| GET/POST | `/AI/video/security/queryUrl` | 查询运行中任务（fps / liveMilliseconds / state 等） |
+| GET | `/AI/video/security/queryConfig` | 查询运行配置 |
+| POST | `/AI/video/security/modifyConfig` | 修改运行配置（部分更新，持久化到 `config/security_config.json`） |
+
+`algorithmCode`：`0` 人体行为、`5` 氯碱场景、`6` 水迹水汽（`7` 关系暂不支持）。
+
+`objectClassId`（algorithmCode=0）：`0` 入侵、`1` 聚集、`2` 未戴安全帽、`3` 未穿工作服、`4` 睡岗、`5` 离岗、`6` 攀爬、`9` 打电话、`10` 抽烟、`13` 摔倒、`14` 未戴安全带；为空表示全部。
+
+回调推送（POST 到 `callBackUrl`）：
+
+```json
+{
+  "commonParam": {},
+  "id": "ID",
+  "oriImg": "<base64 jpg 原始帧>",
+  "resultImg": "<base64 jpg 标注帧>",
+  "statusCode": 101,
+  "timestamp": 1720000000
+}
+```
+
+告警码：
+
+| 类别 | 告警码 |
+|------|--------|
+| 人体行为 | 39 未穿工作服、40 未戴安全帽、41 电话、42 抽烟、45 摔倒、52 未戴安全带、101 聚集、102 睡岗、103 入侵、104 离岗、105 攀爬 |
+| 氯碱场景 | 57 结晶、54 火焰、55 烟雾、56 软管断流 |
+| 水迹水汽 | 180 水迹、181 水汽 |
+
+说明：
+1. 一个 `id` 一个算法，重复 `id` 返回 `success=false`。
+2. `doPushStream` / `pushStreamUrl` / `isHwStream` 当前只接收与回显，**推流尚未实现**。
+3. 打架（内部场景 11）在 adapt.md 中无告警码，不推送回调。
