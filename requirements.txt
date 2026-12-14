@@ -1,6 +1,6 @@
 flask
 ultralytics
-opencv-python-headless
+opencv-python
 transformers
 pillow
 numpy
