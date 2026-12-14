@@ -1,8 +1,6 @@
 flask
 ultralytics
 opencv-python-headless
-torch
-torchvision
 transformers
 pillow
 numpy

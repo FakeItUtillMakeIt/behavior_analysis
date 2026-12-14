@@ -1,0 +1,15 @@
+.git
+.gitignore
+.superpowers
+.omo
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+logs/
+alert_images/
+tests/
+docs/
+video/
+*.md
+!README.md
