@@ -75,6 +75,25 @@ def draw_result(image, detections, alarm_person_boxes=None):
     return result_img
 
 
+def behavior_panel_items():
+    """
+    统计面板使用的人员行为 / 劳保 / 行为识别条目
+
+    直接取 scenarios_behavior.ALARM_NAMES，避免与告警码表漂移
+    （历史问题：面板曾把 7 标成"睡岗"、8 标成"移动打电话"）。
+    """
+    from scenarios_behavior import ALARM_NAMES
+
+    person_ids = (0, 3, 4, 5, 7, 8, 9)
+    safety_ids = (1, 2, 6)
+    action_ids = (10, 11)
+
+    person = {sid: ALARM_NAMES[sid] for sid in person_ids if sid in ALARM_NAMES}
+    safety = {sid: ALARM_NAMES[sid] for sid in safety_ids if sid in ALARM_NAMES}
+    action = {sid: ALARM_NAMES[sid] for sid in action_ids if sid in ALARM_NAMES}
+    return person, safety, action
+
+
 def add_stats_panel(image, alarm_message, logo_img=None, scenario_ids=None, language="ch"):
     """
     在图像左上角添加统计面板
@@ -89,18 +108,8 @@ def add_stats_panel(image, alarm_message, logo_img=None, scenario_ids=None, lang
     Returns:
         PIL Image with stats panel
     """
-    from scenarios_behavior import ALARM_NAMES
-    
-    # 场景分类
-    all_person_items = {
-        0: "入侵", 3: "打电话", 4: "抽烟", 5: "跌倒", 7: "睡岗", 8: "移动打电话"
-    }
-    all_safety_items = {
-        1: "未戴安全帽", 2: "未穿工装", 6: "未戴安全带"
-    }
-    all_behavior_items = {
-        10: "攀爬", 11: "打架"
-    }
+    # 场景分类（与 scenarios_behavior.ALARM_NAMES 保持一致）
+    all_person_items, all_safety_items, all_behavior_items = behavior_panel_items()
     
     # 根据 scenario_ids 过滤
     if scenario_ids is not None:
