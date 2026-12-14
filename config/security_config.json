@@ -1,0 +1,13 @@
+{
+  "alarm_tiem_interval": 5,
+  "infermodel_skip_frame": 3,
+  "pull_skip_frame": 0,
+  "pipeConcurrency": 16,
+  "threshold_alarm_framenumber": 20,
+  "threshold_alarm_rate": 0.1,
+  "is_debug_mode": false,
+  "pushFrameW": 1920,
+  "pushFrameH": 1080,
+  "area_threshold": 10000,
+  "is_area_filtering": true
+}
