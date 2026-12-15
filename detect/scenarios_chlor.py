@@ -79,7 +79,7 @@ def _apply_class_thresholds(raw):
 
 def load_scenario_config(config=None):
     """加载氯碱场景检测配置"""
-    global _crystal_thresh, _fire_thresh, _smoking_thresh, _hose_thresh
+    global _crystal_thresh, _fire_thresh, _smoking_thresh, _hose_thresh, _confirm_frames
     
     if config:
         _crystal_thresh = config.get('crystal_thresh', 0.5)
@@ -87,6 +87,7 @@ def load_scenario_config(config=None):
         _smoking_thresh = config.get('smoking_thresh', 0.5)
         _hose_thresh = config.get('hose_thresh', 0.5)
         _apply_class_thresholds(config.get('class_thresholds'))
+        _confirm_frames = parse_confirm_frames(config.get('confirm_frames'))
 
 
 # 类别ID常量
@@ -119,6 +120,48 @@ SCENARIO_THRESHOLDS = {
 }
 
 YOLO_SCENARIO_CHLOR_IDS = [0, 1, 2, 3]
+
+# 连续确认帧数：{场景ID: N}
+_confirm_frames = {}
+
+
+def parse_confirm_frames(raw):
+    result = {}
+    if not isinstance(raw, dict):
+        return result
+    name_to_id = {v: k for k, v in CHLOR_ALARM_NAMES.items()}
+    for key, value in raw.items():
+        try:
+            need = int(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(key, str) and key in name_to_id:
+            sid = name_to_id[key]
+        elif isinstance(key, str) and key in CHLOR_NAME_TO_SCENARIO:
+            sid = CHLOR_NAME_TO_SCENARIO[key]
+        else:
+            try:
+                sid = int(key)
+            except (TypeError, ValueError):
+                continue
+        result[sid] = max(1, need)
+    return result
+
+
+def _apply_confirm(scenario_id, count, confirm_state):
+    """连续帧确认：连续命中才保留计数，漏一帧清零"""
+    if confirm_state is None:
+        return count
+    need = _confirm_frames.get(scenario_id, 1)
+    if need <= 1:
+        return count
+    if count > 0:
+        confirm_state[scenario_id] = confirm_state.get(scenario_id, 0) + 1
+    else:
+        confirm_state[scenario_id] = 0
+    if confirm_state[scenario_id] < need:
+        return 0
+    return count
 
 
 def check_crystal(all_dets):
@@ -199,7 +242,7 @@ def get_threshold(scenario_id):
     return 0.5
 
 
-def run_chlor_scenario_checks(all_dets, scenario_ids, class_map=None):
+def run_chlor_scenario_checks(all_dets, scenario_ids, class_map=None, confirm_state=None):
     """
     执行氯碱场景检测
 
@@ -208,6 +251,7 @@ def run_chlor_scenario_checks(all_dets, scenario_ids, class_map=None):
         scenario_ids: 要执行的场景ID列表
         class_map: {模型类别ID: 场景ID}，由 build_class_map(model.names) 生成；
                    None 时按旧约定认为模型类别 ID 与场景 ID 一致
+        confirm_state: 每任务独立的连续确认状态；None（单图）时不做连续确认
 
     Returns:
         dict: 检测结果 {scenario_id: count}
@@ -229,6 +273,7 @@ def run_chlor_scenario_checks(all_dets, scenario_ids, class_map=None):
                             continue
                         if float(det[4]) >= threshold:
                             count += 1
+                count = _apply_confirm(scenario_id, count, confirm_state)
                 results[scenario_id] = count
                 if count > 0:
                     logger.warning(f"氯碱场景告警: {CHLOR_ALARM_NAMES.get(scenario_id, 'unknown')} (id={scenario_id}), count={count}")

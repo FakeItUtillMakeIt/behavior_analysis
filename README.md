@@ -319,3 +319,28 @@ docker run -p 10235:10235 behavior_analysis
 
 例：当前行为模型类别为 `person/head/helmet/clothes_*/phone/smoking/down/safety_belt`（**没有 sleeping**），
 所以请求睡岗 `objectClassId:[4]` 会被直接拒绝；不传则自动不包含睡岗。
+
+### 连续确认帧数（`confirm_frames`）
+
+流式模式下，某场景需**连续 N 个处理帧**都命中才真正告警；中途漏一帧计数清零。用于压掉单帧抖动造成的误报。
+
+配置在各自 config 里（键可以是场景 ID 或名称，如 `"0"` 或 `"人员入侵"`）：
+
+```json
+// config/behvior_config.json
+"confirm_frames": { "0": 3, "1": 3, "2": 3, "3": 3, "4": 3, "5": 3, "6": 3, "7": 3, "8": 1, "9": 1 },
+"confirm_frames_default": 1
+
+// config/chlor_config.json
+"confirm_frames": { "0": 2, "1": 2, "2": 2, "3": 2 }
+
+// config/water_config.json
+"confirm_frames": { "0": 2, "1": 2 }
+```
+
+要点：
+- 值为 1 或未列出（且 `confirm_frames_default=1`）= 不确认，命中即告警（旧行为）
+- 睡岗(8)/离岗(9) 本身已有 30 帧计数阈值，默认给 1 避免二次叠加
+- 计数状态**按任务独立**（每个流一个状态字典），多路任务互不影响
+- **单图模式不受影响**：单图没有"连续帧"，仍然单帧命中即告警
+- 处理帧间隔由 `infermodel_skip_frame` 决定（默认 3，即每 3 帧推理一次）；N=3 大约对应 9 帧原始画面

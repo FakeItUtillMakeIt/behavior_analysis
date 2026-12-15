@@ -1,4 +1,10 @@
 {
   "chlor_model": "./models/yolo/chlor_cls4_20260317.pt",
-  "class_thresholds": {}
+  "class_thresholds": {},
+  "confirm_frames": {
+    "0": 2,
+    "1": 2,
+    "2": 2,
+    "3": 2
+  }
 }

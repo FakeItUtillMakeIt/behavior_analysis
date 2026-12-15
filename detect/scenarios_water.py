@@ -64,12 +64,13 @@ def _apply_class_thresholds(raw):
 
 def load_scenario_config(config=None):
     """加载水迹水汽场景检测配置"""
-    global _water_thresh, _steam_thresh
+    global _water_thresh, _steam_thresh, _confirm_frames
 
     if config:
         _water_thresh = config.get('water_thresh', 0.5)
         _steam_thresh = config.get('steam_thresh', 0.5)
         _apply_class_thresholds(config.get('class_thresholds'))
+        _confirm_frames = parse_confirm_frames(config.get('confirm_frames'))
 
 
 # 类别ID常量
@@ -94,6 +95,48 @@ SCENARIO_THRESHOLDS = {
 }
 
 WATER_SCENARIO_IDS = [0, 1]
+
+# 连续确认帧数：{场景ID: N}
+_confirm_frames = {}
+
+
+def parse_confirm_frames(raw):
+    result = {}
+    if not isinstance(raw, dict):
+        return result
+    name_to_id = {v: k for k, v in WATER_ALARM_NAMES.items()}
+    for key, value in raw.items():
+        try:
+            need = int(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(key, str) and key in name_to_id:
+            sid = name_to_id[key]
+        elif isinstance(key, str) and key in WATER_NAME_TO_SCENARIO:
+            sid = WATER_NAME_TO_SCENARIO[key]
+        else:
+            try:
+                sid = int(key)
+            except (TypeError, ValueError):
+                continue
+        result[sid] = max(1, need)
+    return result
+
+
+def _apply_confirm(scenario_id, count, confirm_state):
+    """连续帧确认：连续命中才保留计数，漏一帧清零"""
+    if confirm_state is None:
+        return count
+    need = _confirm_frames.get(scenario_id, 1)
+    if need <= 1:
+        return count
+    if count > 0:
+        confirm_state[scenario_id] = confirm_state.get(scenario_id, 0) + 1
+    else:
+        confirm_state[scenario_id] = 0
+    if confirm_state[scenario_id] < need:
+        return 0
+    return count
 
 
 def check_water(all_dets):
@@ -140,7 +183,7 @@ def get_threshold(scenario_id):
     return 0.5
 
 
-def run_water_scenario_checks(all_dets, scenario_ids, class_map=None):
+def run_water_scenario_checks(all_dets, scenario_ids, class_map=None, confirm_state=None):
     """
     执行水迹水汽场景检测
 
@@ -170,6 +213,7 @@ def run_water_scenario_checks(all_dets, scenario_ids, class_map=None):
                             continue
                         if float(det[4]) >= threshold:
                             count += 1
+                count = _apply_confirm(scenario_id, count, confirm_state)
                 results[scenario_id] = count
                 if count > 0:
                     logger.warning(f"水迹水汽告警: {WATER_ALARM_NAMES.get(scenario_id, 'unknown')} (id={scenario_id}), count={count}")

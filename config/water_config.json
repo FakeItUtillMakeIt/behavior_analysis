@@ -1,4 +1,8 @@
 {
   "water_model": "./models/yolo/water_steam.pt",
-  "class_thresholds": {}
+  "class_thresholds": {},
+  "confirm_frames": {
+    "0": 2,
+    "1": 2
+  }
 }

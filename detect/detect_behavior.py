@@ -516,6 +516,8 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
     is_rtsp = is_rtsp_url(video_path)
     
     frame_number = 0
+    # 每任务独立的连续确认帧状态
+    confirm_state = {}
     
     # 滑动窗口用于时序检测
     alarm_history = []
@@ -618,7 +620,8 @@ def detect_video_yolo_stream(video_path, yolo_model_path, scenario_ids, callback
                     scenario_ids, 
                     track_info=track_info,
                     frame_id=frame_number,
-                    tracks=tracks
+                    tracks=tracks,
+                    confirm_state=confirm_state
                 )
                 alarm_summary = get_alarm_summary(scenario_results)
                 frame_scenarios = alarm_summary

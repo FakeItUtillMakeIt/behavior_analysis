@@ -128,6 +128,8 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
     is_rtsp = is_rtsp_url(video_path)
 
     frame_number = 0
+    # 每任务独立的连续确认帧状态
+    confirm_state = {}
 
     total_detections = []
     all_frame_alarms = []
@@ -189,7 +191,7 @@ def detect_video_chlor_stream(video_path, chlor_model_path, scenario_ids, callba
                     'class_name': chlor_model.names[int(cls)] if int(cls) < len(chlor_model.names) else str(cls),
                 })
 
-            scenario_results = run_chlor_scenario_checks(all_dets, scenario_ids, class_map=class_map)
+            scenario_results = run_chlor_scenario_checks(all_dets, scenario_ids, class_map=class_map, confirm_state=confirm_state)
             alarm_summary = get_chlor_alarm_summary(scenario_results)
             frame_scenarios = alarm_summary
             frame_has_alarm = bool(alarm_summary)

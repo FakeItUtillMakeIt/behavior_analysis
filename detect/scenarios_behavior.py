@@ -34,13 +34,19 @@ _absent_threshold = 30
 
 def load_scenario_config(config=None):
     """加载场景检测配置"""
-    global _station_detector, _person_gather_min_count, _sleeping_threshold, _absent_threshold, _class_thresholds
+    global _station_detector, _person_gather_min_count, _sleeping_threshold, _absent_threshold
+    global _class_thresholds, _confirm_frames, _confirm_frames_default
     
     if config:
         _person_gather_min_count = config.get('person_gather_min_count', 3)
         _sleeping_threshold = config.get('sleeping_threshold', 30)
         _absent_threshold = config.get('absent_threshold', 30)
         _class_thresholds = parse_class_thresholds(config.get('class_thresholds'))
+        _confirm_frames = parse_confirm_frames(config.get('confirm_frames'))
+        try:
+            _confirm_frames_default = max(1, int(config.get('confirm_frames_default', 1)))
+        except (TypeError, ValueError):
+            _confirm_frames_default = 1
         _station_detector = get_station_detector(config)
     else:
         _station_detector = get_station_detector()
@@ -82,6 +88,52 @@ CLASS_NAME_TO_ID = {
 
 # 每类置信度阈值 {类别ID: 阈值}，空表示不过滤
 _class_thresholds = {}
+
+# 每场景连续确认帧数：{场景ID: N}，命中需连续 N 个处理帧才告警；未列出的用 _confirm_frames_default
+_confirm_frames = {}
+_confirm_frames_default = 1
+
+
+def parse_confirm_frames(raw):
+    """解析 confirm_frames：键可为场景ID（数字/字符串）或场景名"""
+    result = {}
+    if not isinstance(raw, dict):
+        return result
+    name_to_id = {}
+    try:
+        name_to_id = {v: k for k, v in ALARM_NAMES.items()}
+    except NameError:
+        name_to_id = {}
+    for key, value in raw.items():
+        try:
+            need = int(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(key, str) and key in name_to_id:
+            sid = name_to_id[key]
+        else:
+            try:
+                sid = int(key)
+            except (TypeError, ValueError):
+                continue
+        result[sid] = max(1, need)
+    return result
+
+
+def _apply_confirm(scenario_id, count, confirm_state):
+    """连续帧确认：连续命中才保留计数，漏一帧清零"""
+    if confirm_state is None:
+        return count
+    need = _confirm_frames.get(scenario_id, _confirm_frames_default)
+    if need <= 1:
+        return count
+    if count > 0:
+        confirm_state[scenario_id] = confirm_state.get(scenario_id, 0) + 1
+    else:
+        confirm_state[scenario_id] = 0
+    if confirm_state[scenario_id] < need:
+        return 0
+    return count
 
 
 def parse_class_thresholds(raw):
@@ -1011,7 +1063,7 @@ def calculate_iou(box1, box2):
     return intersection / union if union > 0 else 0
 
 
-def run_scenario_checks(all_dets, scenario_ids, num_classes=14, track_info=None, frame_id=0, tracks=None):
+def run_scenario_checks(all_dets, scenario_ids, num_classes=14, track_info=None, frame_id=0, tracks=None, confirm_state=None):
     """
     执行场景检测
     
@@ -1022,6 +1074,8 @@ def run_scenario_checks(all_dets, scenario_ids, num_classes=14, track_info=None,
         track_info: 跟踪信息字典
         frame_id: 当前帧ID
         tracks: 原始跟踪结果数组 (N, 8) [x1,y1,x2,y2,track_id,conf,cls,track_length]
+        confirm_state: 每任务独立的连续帧确认状态 {场景ID: 连续命中次数}；
+                       传 None（如单图模式）则不做连续确认，立即生效
     
     Returns:
         dict: 检测结果 {scenario_id: count}
@@ -1046,6 +1100,7 @@ def run_scenario_checks(all_dets, scenario_ids, num_classes=14, track_info=None,
                     count = check_func(boxes_by_class, tracks=tracks, frame_id=frame_id)
                 else:
                     count = check_func(boxes_by_class)
+                count = _apply_confirm(scenario_id, count, confirm_state)
                 results[scenario_id] = count
                 if count > 0:
                     logger.warning(f"场景检测告警: {ALARM_NAMES.get(scenario_id, 'unknown')} (id={scenario_id}), count={count}")
