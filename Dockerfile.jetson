@@ -1,0 +1,87 @@
+# 行为分析服务镜像 - Jetson Xavier NX  GPU版 (JetPack 5.1.x / L4T R35.x, aarch64)
+#
+# 基础镜像：nvcr.io/nvidia/l4t-pytorch:r35.2.1-pth2.0-py3
+#   - 自带 CUDA 11.4 版 PyTorch 2.0.0 (torch.cuda.is_available() 在本板实测为 True)
+#   - 代码内 device=auto：检测到 CUDA 用 GPU；运行期 CUDA 不可用时自动降级 CPU
+#
+# 构建：
+#   docker build -f Dockerfile.jetson.gpu -t behavior_analysis:adapt-jetson-gpu .
+#
+# 运行（必须 --runtime nvidia；GPU 不可用时 torch 自动回落 CPU）：
+#   docker run -d --name behavior_analysis \
+#     --runtime nvidia --network host --restart always \
+#     -e PORT=10235 \
+#     -v /etc/localtime:/etc/localtime:ro \
+#     -v /home/mic-710ailx/behavior_analysis/models:/app/models \
+#     -v /home/mic-710ailx/behavior_analysis/config:/app/config \
+#     -v /home/mic-710ailx/Videos:/app/videos \
+#     -v /home/mic-710ailx/behavior_analysis/alert_image:/app/alert_images \
+#     behavior_analysis:adapt-jetson-gpu
+FROM nvcr.io/nvidia/l4t-pytorch:r35.2.1-pth2.0-py3
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TZ=Asia/Shanghai \
+    DEBIAN_FRONTEND=noninteractive \
+    LAPX_BUILD_RUST=0
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgomp1 libglib2.0-0 libsm6 libxext6 libgl1 tzdata \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# pip 升级（老 pip  resolver 处理不了新的元数据）
+RUN python3 -m pip install --upgrade "pip<24" -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 底镜像里 cv2 是指向系统 opencv 的软链接，pip 会跟穿导致 wheel 文件与 .libs 分离，先删掉
+RUN rm -f /usr/local/lib/python3.8/dist-packages/cv2
+
+# 常规依赖（保持 numpy<2 以兼容板载 torch 2.0）
+RUN python3 -m pip install --no-cache-dir \
+        "numpy<2" flask requests pillow scipy \
+        "opencv-python-headless<4.11" \
+        matplotlib pandas seaborn psutil py-cpuinfo \
+        "transformers==4.46.3" \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# L4T 的 gstreamer 为 stub，opencv 的 gapi 模块会无条件引用 gst 符号而报错，加 hasattr 守卫
+RUN f=/usr/local/lib/python3.8/dist-packages/cv2/gapi/__init__.py; \
+    if [ -f "$f" ]; then \
+      sed -i 's/^cv.gapi.wip.GStreamerPipeline = cv.gapi_wip_gst_GStreamerPipeline$/if hasattr(cv, "gapi_wip_gst_GStreamerPipeline"):\n    cv.gapi.wip.GStreamerPipeline = cv.gapi_wip_gst_GStreamerPipeline/' "$f"; \
+    fi
+
+# ultralytics 不解析依赖（避免它把板载 CUDA torch 覆盖成 PyPI 版），opencv 由 headless 提供
+RUN python3 -m pip install --no-cache-dir --no-deps ultralytics ultralytics-thop \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# boxmot：python3.8 最高 10.0.78；不解析依赖，手动补齐其运行期依赖
+RUN python3 -m pip install --no-cache-dir --no-deps "boxmot==10.0.78" \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple && \
+    python3 -m pip install --no-cache-dir \
+        "filterpy==1.4.5" "lapx==0.5.12" scikit-learn gdown PyYAML yacs ftfy regex rich loguru gitpython \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 兼容垫片：老版 boxmot(10.0.78) 不导出 OcSort、也没有 tracker_zoo；
+# 项目里 create_tracker 的调用已被注释，仅保留导入语句，故提供等价别名即可。
+RUN printf '\n# compat shim for boxmot 10.0.78 (py3.8)\nfrom boxmot.trackers.ocsort.ocsort import OCSort as OcSort\n' \
+        >> /usr/local/lib/python3.8/dist-packages/boxmot/trackers/__init__.py && \
+    printf 'from boxmot.trackers.ocsort.ocsort import OCSort\n\ndef create_tracker(*args, **kwargs):\n    name = kwargs.pop("tracker_type", args[0] if args else "ocsort")\n    if str(name).lower() != "ocsort":\n        raise ValueError("only ocsort is supported on this build: %%s" %% name)\n    return OCSort(**kwargs)\n' \
+        > /usr/local/lib/python3.8/dist-packages/boxmot/trackers/tracker_zoo.py
+
+# 自检：仅验证不依赖 cv2 的包（cv2/gstreamer 需要 nvidia runtime，运行期再验证）
+RUN python3 -c "import torch, transformers, scipy, numpy; print('build check ok, torch', torch.__version__, 'numpy', numpy.__version__)" && \
+    rm -rf /root/.cache/pip && \
+    find /usr/local/lib -name '*.pyc' -delete 2>/dev/null; true
+
+# 只拷运行需要的代码；models/alert_images 由运行命令挂载，避免把 150MB+ 模型打进镜像
+COPY detect /app/detect
+COPY config /app/config
+COPY resource /app/resource
+COPY start_service.sh /app/start_service.sh
+RUN chmod +x /app/start_service.sh
+
+EXPOSE 10235
+
+ENTRYPOINT ["/app/start_service.sh"]
