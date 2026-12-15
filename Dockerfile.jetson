@@ -5,7 +5,7 @@
 #   - 代码内 device=auto：检测到 CUDA 用 GPU；运行期 CUDA 不可用时自动降级 CPU
 #
 # 构建：
-#   docker build -f Dockerfile.jetson.gpu -t behavior_analysis:adapt-jetson-gpu .
+#   docker build -f Dockerfile.jetson -t behavior_analysis:adapt-jetson .
 #
 # 运行（必须 --runtime nvidia；GPU 不可用时 torch 自动回落 CPU）：
 #   docker run -d --name behavior_analysis \
@@ -16,7 +16,7 @@
 #     -v /home/mic-710ailx/behavior_analysis/config:/app/config \
 #     -v /home/mic-710ailx/Videos:/app/videos \
 #     -v /home/mic-710ailx/behavior_analysis/alert_image:/app/alert_images \
-#     behavior_analysis:adapt-jetson-gpu
+#     behavior_analysis:adapt-jetson
 FROM nvcr.io/nvidia/l4t-pytorch:r35.2.1-pth2.0-py3
 
 ENV PYTHONUNBUFFERED=1 \
