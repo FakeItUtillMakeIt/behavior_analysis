@@ -463,6 +463,28 @@ def detect_videomae(video_url):
     return video_type, result
 
 
+def alarm_poll_interval(cooldown):
+    """告警监控线程轮询间隔（秒）：最长 1 秒，保证大冷却值也能准时触发"""
+    try:
+        cooldown = float(cooldown)
+    except (TypeError, ValueError):
+        return 1.0
+    if cooldown <= 0:
+        return 1.0
+    return min(1.0, cooldown)
+
+
+def alarm_cooldown_elapsed(now, last_save_time, cooldown):
+    """冷却是否已过；cooldown <= 0 表示无冷却"""
+    try:
+        cooldown = float(cooldown)
+    except (TypeError, ValueError):
+        cooldown = 5.0
+    if cooldown <= 0:
+        return True
+    return (now - last_save_time) >= cooldown
+
+
 def is_rtsp_url(url):
     """判断是否为RTSP视频流"""
     return url.lower().startswith('rtsp://')
@@ -852,16 +874,16 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
     def alarm_monitor():
         """告警监控线程 - 周期性检查，融合保存告警"""
         nonlocal alarm_state
-        # 冷却时间可配置，轮询间隔不超过冷却时间
+        # 冷却时间可配置（支持 >5 秒，0 表示无冷却），轮询间隔固定 ≤1 秒
         cooldown = alarm_cooldown
-        check_interval = min(5.0, cooldown) if cooldown > 0 else 5.0
+        poll_interval = alarm_poll_interval(cooldown)
 
         while True:
             if stop_event is not None and stop_event.is_set():
                 inner_logger.info("告警监控线程收到停止信号，退出")
                 break
 
-            time.sleep(check_interval)
+            time.sleep(poll_interval)
             
             with state_lock:
                 current_time = time.time()
@@ -871,8 +893,8 @@ def detect_video_combined_stream(video_path, yolo_model_path, yolo_scenario_ids,
                 has_videomae_alarm = alarm_state['videomae_has_alarm']
                 
                 if has_yolo_alarm or has_videomae_alarm:
-                    # 检查冷却时间
-                    if current_time - alarm_state['last_save_time'] < check_interval:
+                    # 检查冷却时间（cooldown<=0 表示不限制）
+                    if not alarm_cooldown_elapsed(current_time, alarm_state['last_save_time'], cooldown):
                         continue
                     
                     # 融合告警信息

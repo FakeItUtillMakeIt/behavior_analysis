@@ -228,7 +228,7 @@ docker run -p 10235:10235 behavior_analysis
 |--------|----------|------|
 | `is_debug_mode` | 立即热生效 | 改完立即影响日志级别（含旧接口日志） |
 | `pipeConcurrency` | 立即热生效 | 每次 `addUrl` 准入时按当前值判断 |
-| `alarm_tiem_interval` | 新建任务生效 | 已运行任务的冷却不变；视频流探测超时不随此值变化 |
+| `alarm_tiem_interval` | 新建任务生效 | 告警冷却秒数，**支持任意 >0 的值（不再被截断到 5 秒），设为 0 表示无冷却**；已运行任务的冷却不变 |
 | `infermodel_skip_frame` | 新建任务生效 | 传给引擎 `skip_frame` |
 | `threshold_alarm_framenumber` / `threshold_alarm_rate` | 仅最终判定 | 只用于本地视频结束时"整段告警率"判定，流式场景不产生可观察影响 |
 | `pushFrameW` / `pushFrameH` | 每次回调生效 | 只缩放 `resultImg`，`oriImg` 保持原图 |
